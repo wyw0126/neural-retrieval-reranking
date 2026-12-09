@@ -13,6 +13,7 @@ from app.schemas import HealthResponse, ModelInfoResponse, ErrorResponse
 from app.api.routes import router
 from app.api.errors import install_error_handling
 from app.api.rag import router as rag_router
+from app.api.agent import router as agent_router
 from app.llm.client import LLMClient
 from app.rag.chain import RAGEngine
 
@@ -42,6 +43,9 @@ def create_app(
         application.state.rag_engine = None
         application.state.rag_slots = None
         application.state.rag_tasks = set()
+        application.state.conversation = None
+        application.state.agent_slots = None
+        application.state.agent_tasks = set()
         config = settings if settings is not None else load_settings()
         application.state.settings = config
         logger.setLevel(config.log_level)
@@ -51,10 +55,19 @@ def create_app(
         engine = factory(config)
         async with AsyncExitStack() as resources:
             try:
-                if config.rag_enabled:
+                if config.rag_enabled or config.agent_enabled:
                     llm = await resources.enter_async_context(make_llm(config))
+                if config.rag_enabled:
                     application.state.rag_engine = RAGEngine(config, engine, llm)
                     application.state.rag_slots = asyncio.Semaphore(config.rag_max_concurrent_requests)
+                if config.agent_enabled:
+                    if len(config.agent_api_key.get_secret_value())<32:
+                        raise ValueError("AGENT_API_KEY must be at least 32 characters")
+                    from app.agent.graph import AgentEngine
+                    from app.agent.memory import ConversationEngine, open_checkpointer
+                    saver = await resources.enter_async_context(open_checkpointer(config))
+                    application.state.conversation = ConversationEngine(config, AgentEngine(config, engine, llm), llm, saver)
+                    application.state.agent_slots = asyncio.Semaphore(config.agent_max_concurrent_requests)
                 application.state.engine = engine
                 application.state.ready = True
                 logger.info("Retrieval engine ready in %.3f seconds", perf_counter() - started)
@@ -63,6 +76,10 @@ def create_app(
                 application.state.ready = False
                 if application.state.rag_tasks:
                     await asyncio.gather(*tuple(application.state.rag_tasks), return_exceptions=True)
+                if application.state.agent_tasks:
+                    await asyncio.gather(*tuple(application.state.agent_tasks), return_exceptions=True)
+                application.state.conversation = None
+                application.state.agent_slots = None
                 application.state.rag_engine = None
                 application.state.rag_slots = None
                 application.state.engine = None
@@ -71,7 +88,7 @@ def create_app(
     application = FastAPI(
         title="Neural Retrieval Service",
         description="E2 dense retrieval, Cross-Encoder reranking and optional grounded RAG",
-        version="0.2.0",
+        version="0.3.0",
         lifespan=lifespan,
         responses={500: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
     )
@@ -80,6 +97,9 @@ def create_app(
     application.state.rag_engine = None
     application.state.rag_slots = None
     application.state.rag_tasks = set()
+    application.state.conversation = None
+    application.state.agent_slots = None
+    application.state.agent_tasks = set()
 
     @application.get("/health", response_model=HealthResponse, tags=["system"])
     def health(engine: EngineDep):
@@ -92,6 +112,7 @@ def create_app(
     install_error_handling(application)
     application.include_router(router, responses={422: {"model": ErrorResponse}})
     application.include_router(rag_router)
+    application.include_router(agent_router)
     return application
 
 
