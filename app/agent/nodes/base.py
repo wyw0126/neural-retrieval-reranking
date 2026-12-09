@@ -13,6 +13,7 @@ from app.agent.tools import ToolRegistry
 from app.agent.router import choose_route, social_reply
 from app.agent.rewrite import rewrite_query
 from app.agent.fusion import fuse_results
+from app.agent.grader import grade_evidence
 
 
 def event(node, started, status="ok"):
@@ -83,6 +84,15 @@ class AgentNodes:
         context=await asyncio.to_thread(self.context_builder.build,state["fused_hits"])
         return {"context":context,"trace":event("context",t)}
 
+    async def grade(self,state: AgentState):
+        t=perf_counter()
+        decision,result=await grade_evidence(state["query"],state["context"],self.llm,
+                                              self.settings.rag_prompt_budget_bytes)
+        return {"grade":decision,"grader_model":result.model if result else None,
+                "grader_usage":result.usage if result else None,
+                "grader_attempts":result.attempts if result else 0,
+                "trace":event("grade",t,decision.verdict)}
+
     async def generate(self,state: AgentState):
         t=perf_counter()
         prompt=self.prompt_builder.build(state["query"],state["context"])
@@ -113,9 +123,12 @@ class AgentNodes:
 
     async def refuse(self,state: AgentState):
         t=perf_counter()
+        grade=state.get("grade")
+        reason=("no_evidence" if not state["context"].evidence else
+                "grader_"+grade.verdict if grade is not None else "no_evidence")
         return {"answer":RAGAnswer(answer="当前检索证据不足，无法回答。 / The retrieved evidence is insufficient.",
                                    citations=[],insufficient_evidence=True),
                 "cited_evidence":(),"citation_report":CitationReport("not_applicable","not_run",()),
-                "refusal_reason":"no_evidence","model":None,"usage":None,"attempts":0,
+                "refusal_reason":reason,"model":None,"usage":None,"attempts":0,
                 "judge_model":None,"judge_usage":None,"judge_attempts":0,"prompt_bytes":0,
                 "trace":event("refuse",t,"refused")}

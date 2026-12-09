@@ -45,6 +45,7 @@ class Settings(BaseSettings):
 
     agent_router_enabled: bool = False
     agent_rewrite_enabled: bool = False
+    agent_grader_enabled: bool = False
 
     rag_enabled: bool = False
     rag_max_concurrent_requests: int = Field(default=4, ge=1, le=100)

@@ -8,6 +8,7 @@ from app.rag.context import ContextResult, Evidence
 from app.rag.schemas import RAGAnswer
 from app.rag.citations import CitationReport
 from app.llm.schemas import TokenUsage
+from app.agent.grader import GradeDecision
 
 
 class TraceEvent(TypedDict):
@@ -34,6 +35,11 @@ class AgentState(TypedDict):
     tool_calls: Annotated[list[ToolEvent], add]
     auto_route: bool
     rewrite_enabled: bool
+    grader_enabled: bool
+    grade: NotRequired[GradeDecision | None]
+    grader_model: NotRequired[str | None]
+    grader_usage: NotRequired[TokenUsage | None]
+    grader_attempts: NotRequired[int]
     search_queries: list[str]
     rewrite_model: NotRequired[str | None]
     rewrite_usage: NotRequired[TokenUsage | None]

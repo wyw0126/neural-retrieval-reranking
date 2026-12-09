@@ -49,3 +49,5 @@ Run from repository root. Update local shell commands to the new paths; data/mod
 M4.3: pass `--auto-route` to smoke_agent.py to enable model task routing; `--no-rerank` forces fixed dense mode. Default AGENT_ROUTER_ENABLED=false. Social responses are explicitly non-grounded; factual questions cannot use the guarded direct branch.
 
 M4.4: --rewrite enables up to three English search queries, sequential retrieval and RRF fusion; --no-rewrite forces baseline. Original question is always used for generation. candidate_count sums per-query candidates (not unique corpus IDs); retrieval_runs contains per-query metadata; final evidence scores are representative query scores, not fused scores.
+
+M4.5: --grade enables pre-generation evidence sufficiency assessment; --no-grade forces the baseline. Insufficient/uncertain results abstain; empty evidence skips the LLM. No retrieval retry until M4.6.

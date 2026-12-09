@@ -24,7 +24,13 @@ def after_route(state: AgentState):
 
 
 def after_context(state: AgentState):
+    if state["grader_enabled"]:
+        return "grade"
     return "generate" if state["context"].evidence else "refuse"
+
+
+def after_grade(state: AgentState):
+    return "generate" if state["grade"].verdict=="sufficient" else "refuse"
 
 
 class AgentEngine:
@@ -32,7 +38,7 @@ class AgentEngine:
         self.settings=settings
         nodes=AgentNodes(settings,retrieval,llm)
         builder=StateGraph(AgentState)
-        for name in ("route","direct","unsupported","rewrite","retrieve","context","generate","validate","refuse"):
+        for name in ("route","direct","unsupported","rewrite","retrieve","context","grade","generate","validate","refuse"):
             builder.add_node(name,getattr(nodes,name))
         builder.add_conditional_edges(START,entry_route,{"route":"route","retrieve":"retrieve","rewrite":"rewrite"})
         builder.add_conditional_edges("route",after_route,{"retrieve":"retrieve","rewrite":"rewrite","direct":"direct","unsupported":"unsupported"}
@@ -41,14 +47,15 @@ class AgentEngine:
         builder.add_edge("direct",END)
         builder.add_edge("unsupported",END)
         builder.add_edge("retrieve","context")
-        builder.add_conditional_edges("context",after_context,{"generate":"generate","refuse":"refuse"})
+        builder.add_conditional_edges("context",after_context,{"grade":"grade","generate":"generate","refuse":"refuse"})
+        builder.add_conditional_edges("grade",after_grade,{"generate":"generate","refuse":"refuse"})
         builder.add_edge("generate","validate")
         builder.add_edge("validate",END)
         builder.add_edge("refuse",END)
         self.graph=builder.compile()
 
     async def answer(self,query: str,*,retrieve_top_k: int | None=None,
-                     rerank_top_k: int | None=None,use_reranker: bool=True,auto_route: bool | None=None,rewrite: bool | None=None):
+                     rerank_top_k: int | None=None,use_reranker: bool=True,auto_route: bool | None=None,rewrite: bool | None=None,grade: bool | None=None):
         body=SearchRequest(query=query,retrieve_top_k=retrieve_top_k,
                            rerank_top_k=rerank_top_k,use_reranker=use_reranker)
         k=self.settings.retrieve_top_k if body.retrieve_top_k is None else body.retrieve_top_k
@@ -61,12 +68,16 @@ class AgentEngine:
         rewrite_enabled=self.settings.agent_rewrite_enabled if rewrite is None else rewrite
         if type(rewrite_enabled) is not bool:
             raise ValueError("rewrite must be a boolean")
+        grader_enabled=self.settings.agent_grader_enabled if grade is None else grade
+        if type(grader_enabled) is not bool:
+            raise ValueError("grade must be a boolean")
         initial: AgentState={"query":body.query,"search_query":body.query,"retrieve_top_k":k,
             "rerank_top_k":n,"use_reranker":body.use_reranker,"retry_count":0,"trace":[],"tool_calls":[],"auto_route":auto,
             "route":"reranked_search" if body.use_reranker else "dense_search",
             "route_source":"fixed","router_model":None,"router_usage":None,"router_attempts":0,
             "rewrite_enabled":rewrite_enabled,"search_queries":[body.query],
-            "rewrite_model":None,"rewrite_usage":None,"rewrite_attempts":0}
+            "rewrite_model":None,"rewrite_usage":None,"rewrite_attempts":0,
+            "grader_enabled":grader_enabled,"grade":None,"grader_model":None,"grader_usage":None,"grader_attempts":0}
         started=perf_counter()
         final=await self.graph.ainvoke(initial,config={"recursion_limit":16})
         # Publish only final validated output and bounded operational trace.
@@ -77,6 +88,9 @@ class AgentEngine:
         routing.update(search_queries=final["search_queries"],rewrite_model=final["rewrite_model"],
                        rewrite_attempts=final["rewrite_attempts"],
                        rewrite_usage=final["rewrite_usage"].model_dump(mode="json") if final["rewrite_usage"] else None)
+        routing.update(evidence_grade=final["grade"].model_dump(mode="json") if final["grade"] is not None else None,
+                       grader_model=final["grader_model"],grader_attempts=final["grader_attempts"],
+                       grader_usage=final["grader_usage"].model_dump(mode="json") if final["grader_usage"] else None)
         if final["route"] in ("direct","unsupported"):
             direct=final["route"]=="direct"
             # Direct social replies are explicitly non-grounded, not RAGAnswer objects.
