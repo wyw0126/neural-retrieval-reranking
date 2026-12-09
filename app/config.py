@@ -48,6 +48,10 @@ class Settings(BaseSettings):
     agent_grader_enabled: bool = False
     agent_iterative_enabled: bool = False
     agent_max_retries: int = Field(default=2, ge=0, le=2)
+    agent_memory_backend: Literal["memory", "postgres"] = "memory"
+    agent_postgres_dsn: SecretStr = SecretStr("")
+    agent_memory_turns: int = Field(default=4, ge=1, le=20)
+    agent_memory_budget_bytes: int = Field(default=6000, ge=256, le=100000)
 
     rag_enabled: bool = False
     rag_max_concurrent_requests: int = Field(default=4, ge=1, le=100)
