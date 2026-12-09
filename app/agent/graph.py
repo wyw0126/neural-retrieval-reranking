@@ -1,4 +1,4 @@
-"""M4.1: compile a minimal, bounded LangGraph workflow."""
+"""Compile the bounded Agentic RAG workflow."""
 from dataclasses import asdict
 from time import perf_counter
 
@@ -30,7 +30,15 @@ def after_context(state: AgentState):
 
 
 def after_grade(state: AgentState):
-    return "generate" if state["grade"].verdict=="sufficient" else "refuse"
+    if state["grade"].verdict=="sufficient":
+        return "generate"
+    if state["iterative_enabled"] and state["retry_count"]<state["max_retries"]:
+        return "retry"
+    return "refuse"
+
+
+def after_retry(state: AgentState):
+    return "retrieve" if state["pending_queries"] else "refuse"
 
 
 class AgentEngine:
@@ -38,7 +46,7 @@ class AgentEngine:
         self.settings=settings
         nodes=AgentNodes(settings,retrieval,llm)
         builder=StateGraph(AgentState)
-        for name in ("route","direct","unsupported","rewrite","retrieve","context","grade","generate","validate","refuse"):
+        for name in ("route","direct","unsupported","rewrite","retrieve","context","grade","retry","generate","validate","refuse"):
             builder.add_node(name,getattr(nodes,name))
         builder.add_conditional_edges(START,entry_route,{"route":"route","retrieve":"retrieve","rewrite":"rewrite"})
         builder.add_conditional_edges("route",after_route,{"retrieve":"retrieve","rewrite":"rewrite","direct":"direct","unsupported":"unsupported"}
@@ -48,14 +56,15 @@ class AgentEngine:
         builder.add_edge("unsupported",END)
         builder.add_edge("retrieve","context")
         builder.add_conditional_edges("context",after_context,{"grade":"grade","generate":"generate","refuse":"refuse"})
-        builder.add_conditional_edges("grade",after_grade,{"generate":"generate","refuse":"refuse"})
+        builder.add_conditional_edges("grade",after_grade,{"generate":"generate","retry":"retry","refuse":"refuse"})
+        builder.add_conditional_edges("retry",after_retry,{"retrieve":"retrieve","refuse":"refuse"})
         builder.add_edge("generate","validate")
         builder.add_edge("validate",END)
         builder.add_edge("refuse",END)
         self.graph=builder.compile()
 
     async def answer(self,query: str,*,retrieve_top_k: int | None=None,
-                     rerank_top_k: int | None=None,use_reranker: bool=True,auto_route: bool | None=None,rewrite: bool | None=None,grade: bool | None=None):
+                     rerank_top_k: int | None=None,use_reranker: bool=True,auto_route: bool | None=None,rewrite: bool | None=None,grade: bool | None=None,iterative: bool | None=None,max_retries: int | None=None):
         body=SearchRequest(query=query,retrieve_top_k=retrieve_top_k,
                            rerank_top_k=rerank_top_k,use_reranker=use_reranker)
         k=self.settings.retrieve_top_k if body.retrieve_top_k is None else body.retrieve_top_k
@@ -71,15 +80,26 @@ class AgentEngine:
         grader_enabled=self.settings.agent_grader_enabled if grade is None else grade
         if type(grader_enabled) is not bool:
             raise ValueError("grade must be a boolean")
+        iterative_enabled=self.settings.agent_iterative_enabled if iterative is None else iterative
+        limit=self.settings.agent_max_retries if max_retries is None else max_retries
+        if type(iterative_enabled) is not bool:
+            raise ValueError("iterative must be a boolean")
+        if type(limit) is not int or not 0<=limit<=2:
+            raise ValueError("max_retries must be an integer between 0 and 2")
+        if iterative_enabled and not grader_enabled:
+            raise ValueError("Iterative retrieval requires evidence grading")
         initial: AgentState={"query":body.query,"search_query":body.query,"retrieve_top_k":k,
             "rerank_top_k":n,"use_reranker":body.use_reranker,"retry_count":0,"trace":[],"tool_calls":[],"auto_route":auto,
             "route":"reranked_search" if body.use_reranker else "dense_search",
             "route_source":"fixed","router_model":None,"router_usage":None,"router_attempts":0,
             "rewrite_enabled":rewrite_enabled,"search_queries":[body.query],
             "rewrite_model":None,"rewrite_usage":None,"rewrite_attempts":0,
-            "grader_enabled":grader_enabled,"grade":None,"grader_model":None,"grader_usage":None,"grader_attempts":0}
+            "grader_enabled":grader_enabled,"grade":None,"grader_model":None,"grader_usage":None,"grader_attempts":0,
+            "iterative_enabled":iterative_enabled,"max_retries":limit,
+            "pending_queries":[body.query],"retry_stop":None,"retry_model":None,
+            "retry_usage":None,"retry_attempts":0,"grade_history":[]}
         started=perf_counter()
-        final=await self.graph.ainvoke(initial,config={"recursion_limit":16})
+        final=await self.graph.ainvoke(initial,config={"recursion_limit":32})
         # Publish only final validated output and bounded operational trace.
         # Intermediate generation is not exposed through a public stream.
         routing={"route":final["route"],"route_source":final["route_source"],
@@ -91,6 +111,10 @@ class AgentEngine:
         routing.update(evidence_grade=final["grade"].model_dump(mode="json") if final["grade"] is not None else None,
                        grader_model=final["grader_model"],grader_attempts=final["grader_attempts"],
                        grader_usage=final["grader_usage"].model_dump(mode="json") if final["grader_usage"] else None)
+        routing.update(retry_stop=final["retry_stop"],retry_model=final["retry_model"],
+                       retry_attempts=final["retry_attempts"],max_retries=limit,
+                       retry_usage=final["retry_usage"].model_dump(mode="json") if final["retry_usage"] else None,
+                       grade_history=final["grade_history"])
         if final["route"] in ("direct","unsupported"):
             direct=final["route"]=="direct"
             # Direct social replies are explicitly non-grounded, not RAGAnswer objects.

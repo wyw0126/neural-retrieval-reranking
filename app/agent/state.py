@@ -36,6 +36,14 @@ class AgentState(TypedDict):
     auto_route: bool
     rewrite_enabled: bool
     grader_enabled: bool
+    iterative_enabled: bool
+    max_retries: int
+    pending_queries: list[str]
+    retry_stop: NotRequired[str | None]
+    retry_model: NotRequired[str | None]
+    retry_usage: NotRequired[TokenUsage | None]
+    retry_attempts: NotRequired[int]
+    grade_history: Annotated[list[dict], add]
     grade: NotRequired[GradeDecision | None]
     grader_model: NotRequired[str | None]
     grader_usage: NotRequired[TokenUsage | None]

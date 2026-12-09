@@ -51,3 +51,5 @@ M4.3: pass `--auto-route` to smoke_agent.py to enable model task routing; `--no-
 M4.4: --rewrite enables up to three English search queries, sequential retrieval and RRF fusion; --no-rewrite forces baseline. Original question is always used for generation. candidate_count sums per-query candidates (not unique corpus IDs); retrieval_runs contains per-query metadata; final evidence scores are representative query scores, not fused scores.
 
 M4.5: --grade enables pre-generation evidence sufficiency assessment; --no-grade forces the baseline. Insufficient/uncertain results abstain; empty evidence skips the LLM. No retrieval retry until M4.6.
+
+M4.6: --grade --iterative --max-retries 2 enables gap-driven retrieval, up to two extra retrieval rounds of three new queries each. --no-iterative preserves M4.5. RRF uses cumulative search runs; grade_history includes per-round evidence ID mappings. retry_count counts extra retrieval rounds, retry_attempts counts planner API attempts. Unknown cumulative token usage remains null.

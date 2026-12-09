@@ -23,7 +23,7 @@ async def run(args):
         result=await agent.answer(args.query,retrieve_top_k=args.retrieve_top_k,
                                   rerank_top_k=args.top_k,use_reranker=not args.no_rerank,
                                   auto_route=True if args.auto_route else False if args.no_rerank else None,
-                                  rewrite=args.rewrite,grade=args.grade)
+                                  rewrite=args.rewrite,grade=args.grade,iterative=args.iterative,max_retries=args.max_retries)
     print(json.dumps(result,ensure_ascii=False,indent=2,allow_nan=False))
     if args.expect_answer and result["answer"]["insufficient_evidence"]:
         raise SystemExit("Agent abstained; inspect evidence")
@@ -45,6 +45,10 @@ def main():
     grader=p.add_mutually_exclusive_group()
     grader.add_argument("--grade",dest="grade",action="store_true",default=None)
     grader.add_argument("--no-grade",dest="grade",action="store_false")
+    loop=p.add_mutually_exclusive_group()
+    loop.add_argument("--iterative",dest="iterative",action="store_true",default=None)
+    loop.add_argument("--no-iterative",dest="iterative",action="store_false")
+    p.add_argument("--max-retries",type=int,choices=[0,1,2])
     p.add_argument("--expect-answer",action="store_true")
     args=p.parse_args()
     try:

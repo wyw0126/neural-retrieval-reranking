@@ -14,6 +14,7 @@ from app.agent.router import choose_route, social_reply
 from app.agent.rewrite import rewrite_query
 from app.agent.fusion import fuse_results
 from app.agent.grader import grade_evidence
+from app.agent.iterative import plan_retry, accumulate_usage
 
 
 def event(node, started, status="ok"):
@@ -60,16 +61,16 @@ class AgentNodes:
     async def rewrite(self,state: AgentState):
         t=perf_counter()
         queries,result=await rewrite_query(state["query"],self.llm,self.settings.rag_prompt_budget_bytes)
-        return {"search_query":queries[0],"search_queries":queries,
+        return {"search_query":queries[0],"search_queries":queries,"pending_queries":queries,
                 "rewrite_model":result.model,"rewrite_usage":result.usage,
                 "rewrite_attempts":result.attempts,"trace":event("rewrite",t)}
 
     async def retrieve(self,state: AgentState):
         t=perf_counter()
         name="reranked_search" if state["use_reranker"] else "dense_search"
-        runs=[]
+        runs=list(state.get("search_runs",[]))
         calls=[]
-        for query in state["search_queries"]:
+        for query in state["pending_queries"]:
             search=await self.tools.invoke(name,{"query":query,
                 "retrieve_top_k":state["retrieve_top_k"],"top_k":state["rerank_top_k"]})
             runs.append(search)
@@ -78,6 +79,20 @@ class AgentNodes:
         hits,scores=fuse_results(runs,state["rerank_top_k"])
         return {"search":runs[0],"search_runs":runs,"fused_hits":hits,"fusion_scores":scores,
                 "tool_calls":calls,"trace":event("retrieve",t)}
+
+    async def retry(self,state: AgentState):
+        t=perf_counter()
+        queries,result=await plan_retry(state["query"],state["grade"].missing_information,
+            state["search_queries"],self.llm,self.settings.rag_prompt_budget_bytes)
+        attempts=state["retry_attempts"]
+        return {"pending_queries":queries,
+                "search_queries":state["search_queries"]+queries,
+                "retry_count":state["retry_count"]+int(bool(queries)),
+                "retry_stop":None if queries else "no_new_queries",
+                "retry_model":result.model,
+                "retry_usage":accumulate_usage(state["retry_usage"],attempts,result),
+                "retry_attempts":attempts+result.attempts,
+                "trace":event("retry",t,"ok" if queries else "no_new_queries")}
 
     async def context(self,state: AgentState):
         t=perf_counter()
@@ -88,9 +103,13 @@ class AgentNodes:
         t=perf_counter()
         decision,result=await grade_evidence(state["query"],state["context"],self.llm,
                                               self.settings.rag_prompt_budget_bytes)
-        return {"grade":decision,"grader_model":result.model if result else None,
-                "grader_usage":result.usage if result else None,
-                "grader_attempts":result.attempts if result else 0,
+        attempts=state["grader_attempts"]
+        return {"grade":decision,"grader_model":result.model if result else state["grader_model"],
+                "grader_usage":accumulate_usage(state["grader_usage"],attempts,result),
+                "grader_attempts":attempts+(result.attempts if result else 0),
+                "grade_history":[{"round":state["retry_count"],"decision":decision.model_dump(mode="json"),
+                                  "evidence_mapping":[{"evidence_id":e.evidence_id,"passage_id":e.passage_id}
+                                                      for e in state["context"].evidence]}],
                 "trace":event("grade",t,decision.verdict)}
 
     async def generate(self,state: AgentState):
@@ -126,7 +145,10 @@ class AgentNodes:
         grade=state.get("grade")
         reason=("no_evidence" if not state["context"].evidence else
                 "grader_"+grade.verdict if grade is not None else "no_evidence")
-        return {"answer":RAGAnswer(answer="当前检索证据不足，无法回答。 / The retrieved evidence is insufficient.",
+        stop=state.get("retry_stop")
+        if state["iterative_enabled"] and stop is None and state["retry_count"]>=state["max_retries"]:
+            stop="max_retries"
+        return {"retry_stop":stop,"answer":RAGAnswer(answer="当前检索证据不足，无法回答。 / The retrieved evidence is insufficient.",
                                    citations=[],insufficient_evidence=True),
                 "cited_evidence":(),"citation_report":CitationReport("not_applicable","not_run",()),
                 "refusal_reason":reason,"model":None,"usage":None,"attempts":0,
