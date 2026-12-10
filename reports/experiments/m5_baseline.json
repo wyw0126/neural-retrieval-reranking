@@ -1,0 +1,114 @@
+{
+  "baseline_commit": "8f857c936ae2038e1fa5b09ab7824f62ec8e898b",
+  "scope": "Historical development results, not independent held-out test; historical evaluator git_dirty=true",
+  "sources": [
+    "reports/experiments/v2/E3-v2-L256.json",
+    "reports/experiments/v2/E6-A-Best-DevSmall.json",
+    "reports/serving/m2_http_user_summary.json"
+  ],
+  "identity": {
+    "biencoder_hash": "33bc4d529d3f8c58fed5f7eddd6e94f598d39bf259fd1eb8ad34210d6fe34b21",
+    "biencoder_full_hash": "986cc4fda9befc77222b66b2fa33ba4b29ce01e3e65912224282e83b0969880c",
+    "index_hash": "69491fed2821ddc86c2fc0a9154310cb2de8c5254661a99150facb22d016a1fe",
+    "candidate_cache_hash": "2e39ca23b7ef32b7e3c66895cc24a3bc504bf18bc8eb700dd1222b79d6c8f9bd",
+    "collection_hash": "86e0c5820be6b22280337a67e54cbb626645453d9ac3c377bac45abb81c5653d",
+    "queries_hash": "f4f71fa87b6be4fb968cca2b8f8554c4ebd003e6c3488af3ac1cc5629c3de189",
+    "qrels_hash": "ddc607dbe7b748d7168e8675a242f0811d47febaa2e69d3af09d7ab249c68d7e",
+    "query_ids_hash": "9c8f05c6f2176cf0c6d0a028ce6d8db45da64dd5214f4a265471bbbb2027a9a0",
+    "query_count": 6980,
+    "corpus_count": 8841823,
+    "top_k": 100,
+    "split": "dev.small",
+    "seed": 42
+  },
+  "historical": {
+    "dense": {
+      "MRR@10": 0.32848342202210323,
+      "NDCG@10": 0.389122575064833,
+      "Recall@10": 0.5930396370582616,
+      "Recall@100": 0.8568409742120344
+    },
+    "E3": {
+      "hash": "d1031320dfa810d539e41f0f5de7b570d8b1bbbd99b665c5692cd1419da7ee3a",
+      "metrics": {
+        "MRR@10": 0.40329734615909424,
+        "NDCG@10": 0.46554398586459983,
+        "Recall@10": 0.6761700095510983,
+        "Recall@100": 0.8568409742120344
+      }
+    },
+    "E6A": {
+      "hash": "a9d42818d7661c504da58cbf3a77966e390eacda30774bed00592b2ac5d90327",
+      "metrics": {
+        "MRR@10": 0.40358933688088455,
+        "NDCG@10": 0.46601583242060474,
+        "Recall@10": 0.6775310410697231,
+        "Recall@100": 0.8568409742120344
+      }
+    },
+    "http": {
+      "source": "user-reported server HTTP benchmark, rounded to 3 decimals",
+      "requests_per_mode": 100,
+      "two_stage": {
+        "client": [
+          227.081,
+          222.069,
+          269.042,
+          282.003
+        ],
+        "http_server": [
+          225.282,
+          220.575,
+          267.021,
+          280.14
+        ],
+        "total": [
+          224.247,
+          219.665,
+          265.883,
+          279.128
+        ],
+        "retrieval_mean": 196.243,
+        "document_lookup_mean": 1.764,
+        "reranking_mean": 26.236,
+        "overhead_ms": 2.835
+      },
+      "dense_only": {
+        "client": [
+          198.237,
+          192.05,
+          238.906,
+          262.33
+        ],
+        "http_server": [
+          195.957,
+          190.121,
+          237.058,
+          258.028
+        ],
+        "total": [
+          194.276,
+          188.998,
+          232.739,
+          256.837
+        ],
+        "retrieval_mean": 192.379,
+        "document_lookup_mean": 1.859,
+        "reranking_mean": 0,
+        "overhead_ms": 3.961
+      },
+      "array_order": [
+        "mean",
+        "p50",
+        "p95",
+        "p99"
+      ],
+      "unit": "ms"
+    }
+  },
+  "pending": [
+    "fresh hardware/LLM config",
+    "M4.2–M4.9 acceptance",
+    "independent held-out split"
+  ]
+}

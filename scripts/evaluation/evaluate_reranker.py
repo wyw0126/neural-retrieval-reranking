@@ -1503,6 +1503,18 @@ def evaluate_cross_encoder(
         flush=True,
     )
 
+    # Explicit FP32 and synchronized query-level timing for the new benchmark.
+    reranker.model.float().eval()
+    if args.device.startswith("cuda"):
+        torch.cuda.synchronize(args.device)
+    for qid in qids[:args.warmup]:
+        reranker.predict([[queries[qid], texts[pid]] for pid in retrieval[qid]],
+                         batch_size=args.rerank_batch_size,
+                         activation_fn=torch.nn.Identity(), show_progress_bar=False)
+    if args.device.startswith("cuda"):
+        torch.cuda.synchronize(args.device)
+        torch.cuda.reset_peak_memory_stats(args.device)
+    query_ms = []
     before = []
 
     after = []
@@ -1556,6 +1568,8 @@ def evaluate_cross_encoder(
                     for pid in doc_ids
                 ]
 
+                if args.device.startswith("cuda"):
+                    torch.cuda.synchronize(args.device)
                 t0 = time.perf_counter()
 
                 scores = reranker.predict(
@@ -1569,9 +1583,11 @@ def evaluate_cross_encoder(
                     show_progress_bar=False,
                 )
 
-                rerank_seconds += (
-                    time.perf_counter() - t0
-                )
+                if args.device.startswith("cuda"):
+                    torch.cuda.synchronize(args.device)
+                elapsed = time.perf_counter() - t0
+                rerank_seconds += elapsed
+                query_ms.append(elapsed * 1000)
 
                 scores = np.asarray(scores)
 
@@ -1673,6 +1689,7 @@ def evaluate_cross_encoder(
                 )
 
                 record = {
+                    "rerank_ms": elapsed * 1000,
                     "query_id": qid,
 
                     "query": queries[qid],
@@ -1940,6 +1957,19 @@ def evaluate_cross_encoder(
                 ]
             ),
 
+            "benchmark_timing": {
+                "warmup_queries": min(args.warmup, len(qids)),
+                "precision": "float32_weights",
+                "p50_ms": float(np.percentile(query_ms, 50)),
+                "p95_ms": float(np.percentile(query_ms, 95)),
+                "p99_ms": float(np.percentile(query_ms, 99)),
+                "pairs_per_second": len(qids)*args.top_k/rerank_seconds,
+                "cuda_peak_allocated_bytes": torch.cuda.max_memory_allocated(args.device) if args.device.startswith("cuda") else None,
+                "cuda_peak_reserved_bytes": torch.cuda.max_memory_reserved(args.device) if args.device.startswith("cuda") else None,
+                "device_name": torch.cuda.get_device_name(args.device) if args.device.startswith("cuda") else __import__("platform").processor(),
+                "torch_version": str(torch.__version__),
+                "cuda_version": torch.version.cuda,
+            },
             "rerank_seconds": (
                 rerank_seconds
             ),
@@ -2201,7 +2231,10 @@ def parse_args():
         default=0,
     )
 
+    p.add_argument("--warmup", type=int, default=0)
     args = p.parse_args()
+    if args.warmup < 0:
+        p.error("--warmup must be nonnegative")
 
     if args.top_k < 100:
 
