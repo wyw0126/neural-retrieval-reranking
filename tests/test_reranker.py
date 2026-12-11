@@ -83,3 +83,14 @@ def test_invalid_scores(ranker, monkeypatch, scores):
     monkeypatch.setattr(ranker.model, "predict", lambda *a, **k: scores)
     with pytest.raises(RuntimeError):
         ranker.rerank("q", [Document(1, "a")])
+
+
+def test_profiled_rerank(ranker):
+    from app.retrieval.timing import collect
+    docs = [Document(1, "1"), Document(2, "2")]
+    expected = ranker.rerank("q", docs)
+    with collect() as values:
+        actual = ranker.rerank("q", docs)
+    assert actual == expected
+    assert all(v >= 0 for v in values.values())
+    assert values["query_encode"] == 0

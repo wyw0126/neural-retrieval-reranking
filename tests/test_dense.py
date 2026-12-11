@@ -76,3 +76,13 @@ def test_gpu_position_mapping():
     scores, ids = dense.search(index, np.array([[1, 0]], dtype=np.float32),
                                3, np.array([80, 20], dtype=np.int64))
     assert ids.tolist() == [[80, 20, -1]]
+
+
+def test_profiled_retrieval(retriever):
+    from app.retrieval.timing import collect
+    expected = retriever.retrieve("first")
+    with collect() as values:
+        actual = retriever.retrieve("first")
+    assert actual == expected
+    assert all(v >= 0 for v in values.values())
+    assert values["rerank_predict"] == 0

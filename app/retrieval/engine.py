@@ -6,6 +6,7 @@ from threading import BoundedSemaphore
 from time import perf_counter
 
 from app.config import Settings
+from app.retrieval.timing import collect
 from app.retrieval.dense import DenseRetriever
 from app.retrieval.document_store import DocumentStore, Document
 from app.retrieval.reranker import Reranker
@@ -94,7 +95,7 @@ class RetrievalEngine:
         if n > k:
             raise ValueError("rerank_top_k must not exceed retrieve_top_k")
         started = perf_counter()
-        with self._slots:
+        with collect() as detail, self._slots:
             acquired = perf_counter()
             hits = self.dense.retrieve(query, top_k=k)
             retrieved = perf_counter()
@@ -133,9 +134,10 @@ class RetrievalEngine:
             finished = perf_counter()
         return SearchResponse(
             query, use_reranker, k, n, len(hits), tuple(results),
-            {"queue": (acquired-started)*1000,
+            {**detail, "queue": (acquired-started)*1000,
              "retrieval": (retrieved-acquired)*1000,
              "document_lookup": (looked_up-retrieved)*1000,
              "reranking": (finished-looked_up)*1000 if use_reranker and documents else 0.0,
+             "result_assembly": (finished-looked_up)*1000 if not (use_reranker and documents) else 0.0,
              "total": (finished-started)*1000},
         )

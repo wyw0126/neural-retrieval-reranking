@@ -7,6 +7,7 @@ import numpy as np
 from sentence_transformers import SentenceTransformer
 
 from app.config import Settings
+from app.retrieval.timing import phase, timed_lock
 from scripts.evaluation.evaluate_reranker import (
     verify_model_and_index, load_faiss, search,
 )
@@ -53,18 +54,20 @@ class DenseRetriever:
         self.index_metadata = metadata
 
     def _encode(self, queries: list[str]) -> np.ndarray:
-        vectors = self.model.encode(
-            queries, batch_size=min(len(queries), 128),
-            normalize_embeddings=True, convert_to_numpy=True,
-            show_progress_bar=False,
-        )
-        vectors = np.ascontiguousarray(vectors, dtype=np.float32)
-        if vectors.shape != (len(queries), self.settings.embedding_dim):
-            raise RuntimeError("Unexpected query embedding shape")
-        if not np.isfinite(vectors).all():
-            raise RuntimeError("Non-finite query embedding")
-        if not np.allclose(np.linalg.norm(vectors, axis=1), 1.0, atol=1e-4):
-            raise RuntimeError("Query embeddings are not unit normalized")
+        with phase("query_encode"):
+            vectors = self.model.encode(
+                queries, batch_size=min(len(queries), 128),
+                normalize_embeddings=True, convert_to_numpy=True,
+                show_progress_bar=False,
+            )
+        with phase("query_vector_validation"):
+            vectors = np.ascontiguousarray(vectors, dtype=np.float32)
+            if vectors.shape != (len(queries), self.settings.embedding_dim):
+                raise RuntimeError("Unexpected query embedding shape")
+            if not np.isfinite(vectors).all():
+                raise RuntimeError("Non-finite query embedding")
+            if not np.allclose(np.linalg.norm(vectors, axis=1), 1.0, atol=1e-4):
+                raise RuntimeError("Query embeddings are not unit normalized")
         return vectors
 
     def retrieve_many(self, queries: list[str], top_k: int | None = None) -> list[list[RetrievalHit]]:
@@ -76,25 +79,27 @@ class DenseRetriever:
         if isinstance(k, bool) or not isinstance(k, Integral) or not 1 <= k <= 200:
             raise ValueError("top_k must be an integer between 1 and 200")
         k = min(int(k), self.document_count)
-        with self._lock:
+        with timed_lock(self._lock, "dense_lock_wait"):
             vectors = self._encode(queries)
-            scores, ids = search(self.index, vectors, k, self._id_map)
-        if scores.shape != (len(queries), k) or ids.shape != scores.shape:
-            raise RuntimeError("Unexpected FAISS result shape")
-        results = []
-        for row_scores, row_ids in zip(scores, ids):
-            hits = []
-            seen = set()
-            for score, pid in zip(row_scores, row_ids):
-                pid = int(pid)
-                if pid == -1:
-                    continue
-                if pid < 0 or pid in seen or not np.isfinite(score):
-                    raise RuntimeError("Invalid or duplicate FAISS result")
-                seen.add(pid)
-                hits.append(RetrievalHit(pid, float(score), len(hits) + 1))
-            results.append(hits)
-        return results
+            with phase("faiss_search"):
+                scores, ids = search(self.index, vectors, k, self._id_map)
+        with phase("dense_result_processing"):
+            if scores.shape != (len(queries), k) or ids.shape != scores.shape:
+                raise RuntimeError("Unexpected FAISS result shape")
+            results = []
+            for row_scores, row_ids in zip(scores, ids):
+                hits = []
+                seen = set()
+                for score, pid in zip(row_scores, row_ids):
+                    pid = int(pid)
+                    if pid == -1:
+                        continue
+                    if pid < 0 or pid in seen or not np.isfinite(score):
+                        raise RuntimeError("Invalid or duplicate FAISS result")
+                    seen.add(pid)
+                    hits.append(RetrievalHit(pid, float(score), len(hits) + 1))
+                results.append(hits)
+            return results
 
     def retrieve(self, query: str, top_k: int | None = None) -> list[RetrievalHit]:
         return self.retrieve_many([query], top_k)[0]

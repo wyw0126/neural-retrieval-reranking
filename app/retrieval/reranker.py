@@ -8,6 +8,7 @@ import torch
 from sentence_transformers import CrossEncoder
 
 from app.config import Settings
+from app.retrieval.timing import phase, timed_lock
 from app.retrieval.document_store import Document
 
 
@@ -66,7 +67,7 @@ class Reranker:
                 raise ValueError("Duplicate candidate passage ID")
             seen.add(doc.passage_id)
         pairs = [(query, doc.text) for doc in documents]
-        with self._lock, torch.inference_mode():
+        with timed_lock(self._lock, "rerank_lock_wait"), torch.inference_mode(), phase("rerank_predict"):
             scores = self.model.predict(
                 pairs,
                 batch_size=self.settings.rerank_batch_size,
@@ -74,21 +75,22 @@ class Reranker:
                 show_progress_bar=False,
                 convert_to_numpy=True,
             )
-        scores = np.asarray(scores)
-        if scores.shape == (len(documents), 1):
-            scores = scores[:, 0]
-        if scores.shape != (len(documents),):
-            raise RuntimeError(f"Unexpected Cross-Encoder score shape: {scores.shape}")
-        if not np.isfinite(scores).all():
-            raise RuntimeError("Non-finite Cross-Encoder scores")
-        order = np.argsort(-scores, kind="stable")[:int(k)]
-        return [
-            RerankedDocument(
-                passage_id=int(documents[int(i)].passage_id),
-                text=documents[int(i)].text,
-                rerank_score=float(scores[int(i)]),
-                rank=rank,
-                original_rank=int(i) + 1,
-            )
-            for rank, i in enumerate(order, start=1)
-        ]
+        with phase("rerank_result_processing"):
+            scores = np.asarray(scores)
+            if scores.shape == (len(documents), 1):
+                scores = scores[:, 0]
+            if scores.shape != (len(documents),):
+                raise RuntimeError(f"Unexpected Cross-Encoder score shape: {scores.shape}")
+            if not np.isfinite(scores).all():
+                raise RuntimeError("Non-finite Cross-Encoder scores")
+            order = np.argsort(-scores, kind="stable")[:int(k)]
+            return [
+                RerankedDocument(
+                    passage_id=int(documents[int(i)].passage_id),
+                    text=documents[int(i)].text,
+                    rerank_score=float(scores[int(i)]),
+                    rank=rank,
+                    original_rank=int(i) + 1,
+                )
+                for rank, i in enumerate(order, start=1)
+            ]
