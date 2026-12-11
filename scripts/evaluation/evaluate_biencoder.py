@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from src.data.msmarco_loader import MSMARCOLoader
-from scripts.evaluate_bm25 import evaluate_one
+from scripts.evaluation.evaluate_bm25 import evaluate_one
 
 
 def load_json(path):
@@ -142,7 +142,7 @@ def main():
         )
 
     # 确保索引与当前模型使用相同的权重版本。
-    from scripts.encode_corpus import model_identity
+    from scripts.indexing.encode_corpus import model_identity
 
     current_hash = model_identity(args.model.resolve())
 
