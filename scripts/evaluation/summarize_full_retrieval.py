@@ -47,7 +47,7 @@ def main():
     base,br=runs[a.reference]
     output={}
     for g,(m,r) in runs.items():
-        if r.keys()!=br.keys() or any(m[k]!=base[k] for k in ("queries_sha256","qrels_sha256","collection_sha256","corpus_count","top_k","query_count")):
+        if r.keys()!=br.keys() or any(m[k]!=base[k] for k in ("queries_sha256","qrels_sha256","collection_sha256","corpus_count","top_k","query_count")) or m.get("split_manifest_sha256")!=base.get("split_manifest_sha256"):
             raise ValueError("Incompatible run")
         output[g]={"report":m,"paired_vs_reference":{k:interval([r[q][k]-br[q][k] for q in sorted(br)]) for k in METRICS}}
     a.output.parent.mkdir(parents=True,exist_ok=True)

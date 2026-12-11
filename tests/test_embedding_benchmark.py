@@ -26,3 +26,8 @@ def test_plan():
     assert len({c[c.index("--index")+1] for c in cs})==5
     assert all("--candidate-cache" not in c for c in cs)
     assert "--query-prefix" in cs[-1]
+
+
+def test_frozen_split_plan():
+    cs=list(commands(Path("q"),Path("r"),Path("out"),"cpu",Path("manifest.json")))
+    assert all(c[c.index("--split-manifest")+1]=="manifest.json" for c in cs)

@@ -22,3 +22,5 @@ After all five full-corpus evaluations, from root:
 python -m scripts.evaluation.summarize_full_retrieval --runs reports/experiments/m5/embedding_dev/{BM25,B1,E1,E2,BGE} --output reports/experiments/m5/embedding_dev_summary.json
 ```
 Reports per-query MRR/NDCG/Recall, query bootstrap differences against E2. Dense batch timings and BM25 per-query timings are not directly comparable; M5.2 handles matched online workload. No models downloaded, no GPU runs, no held-out files actually generated in this change.
+
+For frozen split runs, pass --split-manifest data/processed/msmarco/m5_holdout/manifest.json to the planner. Every generated evaluation command checks query/qrels hashes and count against that manifest before inference; the summary refuses to mix different manifest identities. This checks integrity only, not completeness of the exclusion list. Existing development runs can omit this flag.

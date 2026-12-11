@@ -98,6 +98,7 @@ def main():
     p.add_argument("--embedding-manifest",type=Path)
     p.add_argument("--queries",type=Path,required=True)
     p.add_argument("--qrels",type=Path,required=True)
+    p.add_argument("--split-manifest",type=Path,help="Verify frozen query/qrels identity before evaluation")
     p.add_argument("--collection",type=Path,default=Path("data/raw/msmarco/collection.tsv"))
     p.add_argument("--query-prefix",default="")
     p.add_argument("--device",default="cuda:0")
@@ -107,6 +108,13 @@ def main():
     a=p.parse_args()
     if a.batch<1 or a.threads<1 or (a.kind=="dense" and a.model is None):
         p.error("Invalid dense configuration")
+    split_manifest_hash=None
+    if a.split_manifest:
+        m=json.loads(a.split_manifest.read_text(encoding="utf-8"))
+        if (m["queries_sha256"]!=digest(a.queries) or m["qrels_sha256"]!=digest(a.qrels)
+                or m["status"]!="nonoverlap_with_supplied_files_only"):
+            raise ValueError("Frozen split identity mismatch")
+        split_manifest_hash=digest(a.split_manifest)
     if digest(a.collection)!=CORPUS_HASH:
         raise ValueError("Unexpected corpus hash")
     qs=queries(a.queries)
@@ -114,6 +122,8 @@ def main():
     ids=sorted(q for q in labels if any(v>0 for v in labels[q].values()))
     if not ids or set(ids)-qs.keys():
         raise ValueError("Missing queries")
+    if a.split_manifest and m["query_count"]!=len(ids):
+        raise ValueError("Frozen split query count mismatch")
     a.output.mkdir(parents=True,exist_ok=False)
     scores=[]
     with (a.output/"rankings.jsonl").open("x",encoding="utf-8") as f:
@@ -125,7 +135,7 @@ def main():
         raise ValueError("Incomplete evaluation")
     report={"group":a.group,"kind":a.kind,"query_count":len(ids),"corpus_count":N,"top_k":100,
         "queries_sha256":digest(a.queries),"qrels_sha256":digest(a.qrels),"collection_sha256":CORPUS_HASH,
-        "rankings_sha256":digest(a.output/"rankings.jsonl"),"metrics":{k:mean(r[k] for r in scores) for k in scores[0]},
+        "split_manifest_sha256":split_manifest_hash,"rankings_sha256":digest(a.output/"rankings.jsonl"),"metrics":{k:mean(r[k] for r in scores) for k in scores[0]},
         "details":a.details}
     (a.output/"report.json").write_text(json.dumps(report,indent=2,allow_nan=False),encoding="utf-8")
     print(json.dumps(report,indent=2))
