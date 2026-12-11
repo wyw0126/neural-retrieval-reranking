@@ -13,6 +13,7 @@ DETAIL_KEYS = (
     "dense_lock_wait", "query_encode", "query_vector_validation",
     "faiss_search", "dense_result_processing", "rerank_lock_wait",
     "rerank_predict", "rerank_result_processing",
+    "sqlite_connect", "sqlite_fetch", "sqlite_close", "sqlite_result_processing",
 )
 
 @contextmanager

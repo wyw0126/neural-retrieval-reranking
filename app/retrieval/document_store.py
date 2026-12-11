@@ -5,6 +5,7 @@ from pathlib import Path
 from numbers import Integral
 from collections.abc import Iterable
 from dataclasses import dataclass
+from app.retrieval.timing import phase
 
 
 @dataclass(frozen=True)
@@ -76,20 +77,27 @@ class DocumentStore:
             return []
         unique_ids = list(dict.fromkeys(ids))
         found: dict[int, Document] = {}
-        with closing(self._connect()) as conn:
-            for start in range(0, len(unique_ids), self.chunk_size):
-                chunk = unique_ids[start:start + self.chunk_size]
-                placeholders = ",".join("?" for _ in chunk)
-                rows = conn.execute(
-                    f"SELECT passage_id, text FROM documents WHERE passage_id IN ({placeholders})",
-                    chunk,
-                )
-                for pid, body in rows:
-                    found[pid] = Document(pid, body)
-        missing = [pid for pid in unique_ids if pid not in found]
-        if strict and missing:
-            raise MissingDocumentsError(missing)
-        return [found[pid] for pid in ids if pid in found]
+        with phase("sqlite_connect"):
+            conn = self._connect()
+        try:
+            with phase("sqlite_fetch"):
+                for start in range(0, len(unique_ids), self.chunk_size):
+                    chunk = unique_ids[start:start + self.chunk_size]
+                    placeholders = ",".join("?" for _ in chunk)
+                    rows = conn.execute(
+                        f"SELECT passage_id, text FROM documents WHERE passage_id IN ({placeholders})",
+                        chunk,
+                    )
+                    for pid, body in rows:
+                        found[pid] = Document(pid, body)
+        finally:
+            with phase("sqlite_close"):
+                conn.close()
+        with phase("sqlite_result_processing"):
+            missing = [pid for pid in unique_ids if pid not in found]
+            if strict and missing:
+                raise MissingDocumentsError(missing)
+            return [found[pid] for pid in ids if pid in found]
 
     def get(self, passage_id: int) -> Document | None:
         docs = self.get_many([passage_id], strict=False)

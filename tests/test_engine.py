@@ -96,3 +96,15 @@ def test_count_mismatch(service, monkeypatch):
     monkeypatch.setattr(engine, "DocumentStore", lambda *a, **kw: SimpleNamespace(document_count=4))
     with pytest.raises(ValueError, match="count mismatch"):
         engine.RetrievalEngine(service.settings)
+
+
+def test_detail_contract(service):
+    from app.retrieval.timing import DETAIL_KEYS
+    for rerank in (True, False):
+        t = service.search("query", use_reranker=rerank).timings_ms
+        assert set(DETAIL_KEYS) <= t.keys()
+        assert all(t[k] >= 0 for k in DETAIL_KEYS)
+        coarse = sum(t[k] for k in ("queue", "retrieval", "document_lookup", "reranking", "result_assembly"))
+        assert coarse == pytest.approx(t["total"], abs=1e-6)
+        if not rerank:
+            assert all(t[k] == 0 for k in DETAIL_KEYS if k.startswith("rerank_"))

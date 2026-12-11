@@ -47,3 +47,24 @@ def test_release_after_error():
 def test_no_active_scope():
     with phase("query_encode"):
         pass
+
+
+def test_sqlite_phases_and_order(tmp_path):
+    import sqlite3
+    from app.retrieval.document_store import DocumentStore, MissingDocumentsError
+    path = tmp_path / "docs.sqlite3"
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE metadata (key TEXT, value TEXT)")
+        conn.executemany("INSERT INTO metadata VALUES (?, ?)", [
+            ("schema_version", "1"), ("document_count", "2"),
+            ("collection_sha256", "a" * 64)])
+        conn.execute("CREATE TABLE documents (passage_id INTEGER PRIMARY KEY, text TEXT)")
+        conn.executemany("INSERT INTO documents VALUES (?, ?)", [(1, "one"), (2, "two")])
+    store = DocumentStore(path, chunk_size=1)
+    with collect() as values:
+        assert [d.passage_id for d in store.get_many([2, 1, 2])] == [2, 1, 2]
+    assert all(values[k] >= 0 for k in ("sqlite_connect", "sqlite_fetch", "sqlite_close", "sqlite_result_processing"))
+    with collect():
+        with pytest.raises(MissingDocumentsError):
+            store.get_many([9])
+    assert store.get_many([1])[0].text == "one"
