@@ -70,6 +70,8 @@ class RetrievalEngine:
             "reranker": self.settings.model_reranker.name,
             "model_device": self.settings.model_device,
             "faiss_device": self.settings.faiss_device,
+            "faiss_index_type": self.settings.faiss_index_type,
+            "faiss_nprobe": self.settings.faiss_nprobe if self.settings.faiss_index_type == "ivf_flat" else None,
             "embedding_dim": self.settings.embedding_dim,
             "document_count": self.store.document_count,
             "collection_sha256": self.store.collection_sha256,

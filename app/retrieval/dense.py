@@ -8,6 +8,7 @@ from sentence_transformers import SentenceTransformer
 
 from app.config import Settings
 from app.retrieval.timing import phase, timed_lock
+from app.retrieval.ivf import load_ivf
 from scripts.evaluation.evaluate_reranker import (
     verify_model_and_index, load_faiss, search,
 )
@@ -26,18 +27,23 @@ class DenseRetriever:
     def __init__(self, settings: Settings):
         self.settings = settings
         self._lock = Lock()
-        self.model_hash, metadata = verify_model_and_index(
-            settings.model_biencoder, settings.faiss_index
-        )
+        if settings.faiss_index_type == "ivf_flat":
+            self.model_hash, metadata, self.index = load_ivf(settings)
+            self._id_map = self._gpu_resources = None
+        else:
+            self.model_hash, metadata = verify_model_and_index(
+                settings.model_biencoder, settings.faiss_index
+            )
         self.model = SentenceTransformer(
             str(settings.model_biencoder),
             device=settings.model_device,
             local_files_only=True,
         )
         self.model.eval()
-        self.index, self._id_map, self._gpu_resources = load_faiss(
-            settings.faiss_index, settings.faiss_device, settings.faiss_gpu_id
-        )
+        if settings.faiss_index_type == "flat":
+            self.index, self._id_map, self._gpu_resources = load_faiss(
+                settings.faiss_index, settings.faiss_device, settings.faiss_gpu_id
+            )
         self.document_count = int(self.index.ntotal)
         dim = settings.embedding_dim
         if (

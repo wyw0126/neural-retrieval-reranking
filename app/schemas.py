@@ -108,6 +108,8 @@ class ModelInfoResponse(ResponseModel):
     reranker: str
     model_device: Literal["cpu", "cuda"]
     faiss_device: Literal["cpu", "gpu"]
+    faiss_index_type: Literal["flat", "ivf_flat"] = "flat"
+    faiss_nprobe: Annotated[int, Field(ge=1)] | None = None
     embedding_dim: Annotated[int, Field(gt=0)]
     document_count: Annotated[int, Field(gt=0)]
     collection_sha256: str
