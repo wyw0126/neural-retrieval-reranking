@@ -13,6 +13,21 @@ from scripts.evaluation.freeze_retrieval_split import queries,qrels,digest
 from scripts.evaluation.evaluate_bm25 import evaluate_one
 from scripts.serving.smoke_search import percentile
 
+def sample_query_ids(eligible,count,warmup,seed):
+    """Preserve historical sampling; reuse evaluation IDs only for full runs."""
+    if count<1 or count>len(eligible) or warmup<0:
+        raise ValueError("Invalid query count or warmup")
+    rng=random.Random(seed)
+    if count==len(eligible):
+        if warmup>count:
+            raise ValueError("Warmup exceeds eligible query count")
+        evaluation=rng.sample(eligible,count)
+        return evaluation,evaluation[:warmup]
+    if count+warmup>len(eligible):
+        raise ValueError("Not enough distinct queries for evaluation and warmup")
+    ids=rng.sample(eligible,count+warmup)
+    return ids[:count],ids[count:]
+
 def overlap(exact,approx,k):
     return len(set(exact)&set(approx))/k
 
@@ -75,13 +90,17 @@ def main():
         raise ValueError("Incompatible index pair")
     qs,labels=queries(a.queries),qrels(a.qrels)
     eligible=sorted(q for q in labels if q in qs and any(v>0 for v in labels[q].values()))
-    ids=random.Random(a.seed).sample(eligible,a.count+a.warmup)
+    evaluation_ids,warmup_ids=sample_query_ids(eligible,a.count,a.warmup,a.seed)
+    ids=evaluation_ids+warmup_ids
     model=SentenceTransformer(str(a.model.resolve()),device=a.device,local_files_only=True)
     model.eval()
-    vectors=np.ascontiguousarray(model.encode([qs[q] for q in ids],normalize_embeddings=True,
+    encode_ids=list(dict.fromkeys(ids))
+    vectors=np.ascontiguousarray(model.encode([qs[q] for q in encode_ids],normalize_embeddings=True,
         convert_to_numpy=True,show_progress_bar=False),dtype=np.float32)
-    if vectors.shape!=(len(ids),exact.d) or not np.isfinite(vectors).all() or not np.allclose(np.linalg.norm(vectors,axis=1),1,atol=1e-4):
+    if vectors.shape!=(len(encode_ids),exact.d) or not np.isfinite(vectors).all() or not np.allclose(np.linalg.norm(vectors,axis=1),1,atol=1e-4):
         raise ValueError("Invalid query vectors")
+    vector_positions={q:j for j,q in enumerate(encode_ids)}
+    vectors=vectors[[vector_positions[q] for q in ids]]
     a.output.mkdir(parents=True,exist_ok=False)
     refs={}
     groups=[0]+a.nprobe
@@ -115,7 +134,8 @@ def main():
         s["recall100_delta"]=s["metrics"]["Recall@100"]-base["metrics"]["Recall@100"]
         s["p95_reduction"]=1-s["search_ms"]["p95"]/base["search_ms"]["p95"]
         results[str(probe)]=s
-    report={"groups":results,"exact_group":"0","query_ids":ids[:a.count],"warmup_ids":ids[a.count:],
+    report={"groups":results,"exact_group":"0","query_ids":ids[:a.count],"warmup_ids":warmup_ids,
+            "warmup_overlaps_evaluation":bool(set(evaluation_ids)&set(warmup_ids)),
             "probe_order":probes,"source_sha256":m["source_sha256"],"ivf_sha256":m["index_sha256"],
             "queries_sha256":digest(a.queries),"qrels_sha256":digest(a.qrels),"threads":a.threads,
             "encoder_device":a.device,"seed":a.seed,"faiss_version":faiss.__version__,
