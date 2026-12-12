@@ -1,5 +1,6 @@
+import random
 import pytest
-from scripts.evaluation.benchmark_ivf import overlap
+from scripts.evaluation.benchmark_ivf import overlap, sample_query_ids
 from scripts.indexing.build_ivf_index import build
 
 def test_overlap():
@@ -27,3 +28,30 @@ def test_invalid_training_size():
     source.add_with_ids(np.array([[1,0]],dtype="float32"),np.array([7],dtype="int64"))
     with pytest.raises(ValueError):
         build(source,2,1,1,1,1)
+
+def test_partial_sampling_preserves_historical_order():
+    eligible=list(range(20))
+    expected=random.Random(42).sample(eligible,8)
+    evaluation,warmup=sample_query_ids(eligible,5,3,42)
+    assert evaluation==expected[:5]
+    assert warmup==expected[5:]
+    assert not set(evaluation)&set(warmup)
+
+def test_full_sampling_reuses_warmup_queries():
+    eligible=list(range(6980))
+    evaluation,warmup=sample_query_ids(eligible,6980,5,42)
+    assert len(evaluation)==len(set(evaluation))==6980
+    assert set(evaluation)==set(eligible)
+    assert warmup==evaluation[:5]
+    assert sample_query_ids(eligible,6980,5,42)==(evaluation,warmup)
+
+@pytest.mark.parametrize("count",[3,10])
+def test_zero_warmup(count):
+    evaluation,warmup=sample_query_ids(list(range(10)),count,0,42)
+    assert evaluation==random.Random(42).sample(list(range(10)),count)
+    assert warmup==[]
+
+@pytest.mark.parametrize("count,warmup",[(0,0),(11,0),(5,-1),(9,2),(10,11)])
+def test_invalid_sampling(count,warmup):
+    with pytest.raises(ValueError):
+        sample_query_ids(list(range(10)),count,warmup,42)
