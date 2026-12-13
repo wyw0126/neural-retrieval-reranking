@@ -61,11 +61,15 @@ def main():
     p.add_argument("--count",type=int,default=200)
     p.add_argument("--warmup",type=int,default=5)
     p.add_argument("--threads",type=int,default=16)
+    p.add_argument("--parallel-mode",type=int,choices=[0,1,2,3],default=0,
+        help="IVF CPU parallel mode; 1 parallelizes inverted lists for single-query search")
+    p.add_argument("--progress-every",type=int,default=200,
+        help="Print progress every N evaluated queries; 0 disables periodic messages")
     p.add_argument("--seed",type=int,default=42)
     p.add_argument("--device",default="cpu",help="Query encoder only; FAISS stays on CPU")
     p.add_argument("--execute",action="store_true")
     a=p.parse_args()
-    if min(a.count,a.threads,*a.nprobe)<1 or a.warmup<0 or len(set(a.nprobe))!=len(a.nprobe):
+    if min(a.count,a.threads,*a.nprobe)<1 or a.warmup<0 or a.progress_every<0 or len(set(a.nprobe))!=len(a.nprobe):
         p.error("Invalid evaluation configuration")
     print(json.dumps({k:str(v) if isinstance(v,Path) else v for k,v in vars(a).items()},indent=2))
     if not a.execute:
@@ -74,6 +78,7 @@ def main():
     import numpy as np
     from sentence_transformers import SentenceTransformer
     from scripts.indexing.encode_corpus import model_identity
+    print("Validating index and model hashes...",flush=True)
     m=json.loads((a.ivf/"manifest.json").read_text())
     ip=a.ivf/"index.faiss"
     if digest(a.source)!=m["source_sha256"] or digest(ip)!=m["index_sha256"]:
@@ -81,6 +86,7 @@ def main():
     if model_identity(a.model.resolve())!=m["source_metadata"]["embedding_model_hash"]:
         raise ValueError("Model hash mismatch")
     faiss.omp_set_num_threads(a.threads)
+    print("Loading FlatIP and IVF indexes...",flush=True)
     exact=faiss.read_index(str(a.source))
     ivf=faiss.read_index(str(ip))
     if (not isinstance(exact,faiss.IndexIDMap2) or not isinstance(faiss.downcast_index(exact.index),faiss.IndexFlatIP)
@@ -88,15 +94,19 @@ def main():
         or exact.ntotal!=ivf.ntotal or exact.ntotal!=m["document_count"] or exact.d!=ivf.d
         or ivf.nlist!=m["nlist"] or not ivf.is_trained or max(a.nprobe)>ivf.nlist or exact.ntotal<100):
         raise ValueError("Incompatible index pair")
+    ivf.parallel_mode=a.parallel_mode
+    print(f"IVF parallel_mode={ivf.parallel_mode}, OpenMP threads={faiss.omp_get_max_threads()}",flush=True)
     qs,labels=queries(a.queries),qrels(a.qrels)
     eligible=sorted(q for q in labels if q in qs and any(v>0 for v in labels[q].values()))
     evaluation_ids,warmup_ids=sample_query_ids(eligible,a.count,a.warmup,a.seed)
     ids=evaluation_ids+warmup_ids
+    print("Loading query encoder...",flush=True)
     model=SentenceTransformer(str(a.model.resolve()),device=a.device,local_files_only=True)
     model.eval()
     encode_ids=list(dict.fromkeys(ids))
+    print(f"Encoding {len(encode_ids)} unique queries...",flush=True)
     vectors=np.ascontiguousarray(model.encode([qs[q] for q in encode_ids],normalize_embeddings=True,
-        convert_to_numpy=True,show_progress_bar=False),dtype=np.float32)
+        convert_to_numpy=True,show_progress_bar=True),dtype=np.float32)
     if vectors.shape!=(len(encode_ids),exact.d) or not np.isfinite(vectors).all() or not np.allclose(np.linalg.norm(vectors,axis=1),1,atol=1e-4):
         raise ValueError("Invalid query vectors")
     vector_positions={q:j for j,q in enumerate(encode_ids)}
@@ -113,6 +123,8 @@ def main():
         index=exact if probe==0 else ivf
         if probe:
             ivf.nprobe=probe
+        group_name="FlatIP" if probe==0 else f"IVF nprobe={probe}, parallel_mode={ivf.parallel_mode}"
+        print(f"Starting {group_name}: {a.warmup} warmup, {a.count} evaluation queries",flush=True)
         for j in range(a.count,len(ids)):
             search(index,vectors[j:j+1],100)
         for j,q in enumerate(ids[:a.count]):
@@ -124,9 +136,12 @@ def main():
                 refs[q]=pids
             rows[probe].append({"qid":q,"ranking":ranking,"search_ms":ms,
                 "metrics":evaluate_one(ranking,labels[q]),"overlap_at_100":overlap(refs[q],pids,100)})
+            if a.progress_every and ((j+1)%a.progress_every==0 or j+1==a.count):
+                print(f"{group_name}: {j+1}/{a.count}",flush=True)
         with (a.output/f"probe_{probe}.jsonl").open("x") as f:
             for row in rows[probe]:
                 f.write(json.dumps(row,allow_nan=False)+"\n")
+        print(f"Completed {group_name}; P95={summary(rows[probe])['search_ms']['p95']:.3f} ms",flush=True)
     base=summary(rows[0])
     results={}
     for probe in groups:
@@ -138,7 +153,7 @@ def main():
             "warmup_overlaps_evaluation":bool(set(evaluation_ids)&set(warmup_ids)),
             "probe_order":probes,"source_sha256":m["source_sha256"],"ivf_sha256":m["index_sha256"],
             "queries_sha256":digest(a.queries),"qrels_sha256":digest(a.qrels),"threads":a.threads,
-            "encoder_device":a.device,"seed":a.seed,"faiss_version":faiss.__version__,
+            "parallel_mode":ivf.parallel_mode,"encoder_device":a.device,"seed":a.seed,"faiss_version":faiss.__version__,
             "limitations":["Search-only CPU wall time, not HTTP or reranker latency.","Development selection only; no held-out claim.","Exact top-k ties may lower overlap.","Single pass per configuration; repeat on idle hardware."]}
     (a.output/"summary.json").write_text(json.dumps(report,indent=2,allow_nan=False))
     print(json.dumps(report,indent=2,allow_nan=False))
