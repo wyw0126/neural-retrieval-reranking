@@ -1,6 +1,8 @@
 import random
+import json
+import sys
 import pytest
-from scripts.evaluation.benchmark_ivf import overlap, sample_query_ids
+from scripts.evaluation.benchmark_ivf import overlap, sample_query_ids, main
 from scripts.indexing.build_ivf_index import build
 
 def test_overlap():
@@ -55,3 +57,49 @@ def test_zero_warmup(count):
 def test_invalid_sampling(count,warmup):
     with pytest.raises(ValueError):
         sample_query_ids(list(range(10)),count,warmup,42)
+
+def test_parallel_mode_dry_run(monkeypatch,capsys,tmp_path):
+    monkeypatch.setattr(sys,"argv",["benchmark_ivf.py","--ivf",str(tmp_path),
+        "--output",str(tmp_path/"report"),"--parallel-mode","1",
+        "--progress-every","100","--threads","8"])
+    main()
+    plan=json.loads(capsys.readouterr().out)
+    assert plan["parallel_mode"]==1
+    assert plan["progress_every"]==100
+    assert plan["threads"]==8
+    assert not (tmp_path/"report").exists()
+
+def test_parallel_mode_default(monkeypatch,capsys,tmp_path):
+    monkeypatch.setattr(sys,"argv",["benchmark_ivf.py","--ivf",str(tmp_path),
+        "--output",str(tmp_path/"report")])
+    main()
+    assert json.loads(capsys.readouterr().out)["parallel_mode"]==0
+
+@pytest.mark.parametrize("flag,value",[("--parallel-mode","4"),("--progress-every","-1")])
+def test_invalid_parallel_options(monkeypatch,tmp_path,flag,value):
+    monkeypatch.setattr(sys,"argv",["benchmark_ivf.py","--ivf",str(tmp_path),
+        "--output",str(tmp_path/"report"),flag,value])
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code==2
+
+def test_single_query_parallel_mode_preserves_candidates():
+    faiss=pytest.importorskip("faiss")
+    import numpy as np
+    rng=np.random.default_rng(42)
+    x=rng.normal(size=(200,8)).astype("float32")
+    faiss.normalize_L2(x)
+    source=faiss.IndexIDMap2(faiss.IndexFlatIP(8))
+    source.add_with_ids(x,np.arange(200,dtype="int64")+1000)
+    old_threads=faiss.omp_get_max_threads()
+    try:
+        ivf,_=build(source,4,160,30,1,1)
+        ivf.nprobe=3
+        faiss.omp_set_num_threads(2)
+        ivf.parallel_mode=0
+        _,a=ivf.search(x[:1],10)
+        ivf.parallel_mode=1
+        _,b=ivf.search(x[:1],10)
+        assert set(a[0])==set(b[0])
+    finally:
+        faiss.omp_set_num_threads(old_threads)
