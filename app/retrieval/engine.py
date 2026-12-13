@@ -72,6 +72,8 @@ class RetrievalEngine:
             "faiss_device": self.settings.faiss_device,
             "faiss_index_type": self.settings.faiss_index_type,
             "faiss_nprobe": self.settings.faiss_nprobe if self.settings.faiss_index_type == "ivf_flat" else None,
+            "faiss_parallel_mode": self.settings.faiss_parallel_mode if self.settings.faiss_index_type == "ivf_flat" else None,
+            "faiss_num_threads": self.settings.faiss_num_threads,
             "embedding_dim": self.settings.embedding_dim,
             "document_count": self.store.document_count,
             "collection_sha256": self.store.collection_sha256,

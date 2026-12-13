@@ -27,6 +27,8 @@ class Settings(BaseSettings):
     faiss_device: Literal["cpu", "gpu"] = "cpu"
     faiss_index_type: Literal["flat", "ivf_flat"] = "flat"
     faiss_nprobe: int = Field(default=32, ge=1)
+    faiss_parallel_mode: Literal[0, 1, 2, 3] = 0
+    faiss_num_threads: int | None = Field(default=None, ge=1)
     faiss_gpu_id: int = Field(default=0, ge=0)
     embedding_dim: int = Field(default=384, gt=0)
     max_length: int = Field(default=256, gt=0)
@@ -80,10 +82,21 @@ class Settings(BaseSettings):
         value = value.expanduser()
         return (ROOT / value).resolve()
 
+    @field_validator("faiss_parallel_mode", mode="before")
+    @classmethod
+    def parse_parallel_mode(cls, value):
+        if isinstance(value, str) and value in ("0", "1", "2", "3"):
+            return int(value)
+        return value
+
     @model_validator(mode="after")
     def validate_top_k(self):
         if self.faiss_index_type == "ivf_flat" and self.faiss_device != "cpu":
             raise ValueError("IVF-Flat serving currently requires CPU FAISS")
+        if self.faiss_index_type == "flat" and self.faiss_parallel_mode != 0:
+            raise ValueError("Nonzero FAISS parallel mode requires IVF-Flat")
+        if self.faiss_device == "gpu" and self.faiss_num_threads is not None:
+            raise ValueError("FAISS_NUM_THREADS requires CPU FAISS")
         if self.rerank_top_k > self.retrieve_top_k:
             raise ValueError("rerank_top_k must not exceed retrieve_top_k")
         if self.rag_min_document_budget > self.rag_document_budget:

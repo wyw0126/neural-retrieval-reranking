@@ -14,3 +14,21 @@ python scripts/evaluation/evaluate_online_index.py --index-type ivf_flat --nprob
 python -m scripts.evaluation.compare_online_indexes --flat reports/experiments/m5/online_flat --ivf reports/experiments/m5/online_ivf --output reports/experiments/m5/online_comparison.json
 ```
 Use chosen development nprobe, 32 is illustrative. Verify app entry point and server config before launch. Quality script requests Top100 even with reranker to verify candidate permutation, calculates Top10 metrics; do not use these timings as production Top10 latency. Use M5.2.2 benchmark_http separately with identical workload and server settings. Record server commit, actual model/index hashes and hardware separately. Rollback by stopping IVF process and restoring FAISS_INDEX_TYPE=flat and original FAISS_INDEX. No automatic fallback, no actual server tests or experiments executed.
+
+## Single-query parallelism acceptance
+
+Keep FlatIP as the default until online acceptance. Use IVF nprobe=896,
+FAISS_PARALLEL_MODE=1 and FAISS_NUM_THREADS=8 (or 4/16 for concurrency tests).
+The thread budget is optional, CPU-only, applied and restored inside the
+actual search worker; the existing dense lock is retained. Index mode and
+nprobe are set once at startup, not changed per request. /models exposes
+configured mode and thread budget (null means not applicable or unspecified);
+it is not a live measurement of actual OS threads.
+
+Quality runner supports --parallel-mode and --threads to verify /models.
+Compare flat and IVF at identical thread budgets; compare_online_indexes
+allows index-specific parallel mode differences. Use separate output
+directories and stop each server before starting the next. Keep model,
+GPU, engine concurrency and workload fixed. The HTTP benchmark captures
+/models and reports closed-loop throughput, not open-loop traffic.
+No actual server benchmark is performed by this code change.

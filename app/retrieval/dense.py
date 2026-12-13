@@ -1,5 +1,6 @@
 """Online E2 dense retrieval with the existing offline FAISS contract."""
 from dataclasses import dataclass
+from contextlib import contextmanager
 from threading import Lock
 from numbers import Integral
 
@@ -12,6 +13,21 @@ from app.retrieval.ivf import load_ivf
 from scripts.evaluation.evaluate_reranker import (
     verify_model_and_index, load_faiss, search,
 )
+
+
+@contextmanager
+def faiss_cpu_threads(settings):
+    """Apply OpenMP ICV in the calling worker, restoring it even on failure."""
+    if settings.faiss_device != "cpu" or settings.faiss_num_threads is None:
+        yield
+        return
+    import faiss
+    previous = faiss.omp_get_max_threads()
+    faiss.omp_set_num_threads(settings.faiss_num_threads)
+    try:
+        yield
+    finally:
+        faiss.omp_set_num_threads(previous)
 
 
 @dataclass(frozen=True)
@@ -87,8 +103,9 @@ class DenseRetriever:
         k = min(int(k), self.document_count)
         with timed_lock(self._lock, "dense_lock_wait"):
             vectors = self._encode(queries)
-            with phase("faiss_search"):
-                scores, ids = search(self.index, vectors, k, self._id_map)
+            with faiss_cpu_threads(self.settings):
+                with phase("faiss_search"):
+                    scores, ids = search(self.index, vectors, k, self._id_map)
         with phase("dense_result_processing"):
             if scores.shape != (len(queries), k) or ids.shape != scores.shape:
                 raise RuntimeError("Unexpected FAISS result shape")

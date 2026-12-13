@@ -86,3 +86,33 @@ def test_profiled_retrieval(retriever):
     assert actual == expected
     assert all(v >= 0 for v in values.values())
     assert values["rerank_predict"] == 0
+
+def test_cpu_thread_budget_in_worker(retriever,monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    retriever.settings.faiss_num_threads=2
+    original=dense.search
+    seen=[]
+    def checked(*args):
+        seen.append(faiss.omp_get_max_threads())
+        return original(*args)
+    monkeypatch.setattr(dense,"search",checked)
+    def worker():
+        old=faiss.omp_get_max_threads()
+        try:
+            faiss.omp_set_num_threads(3)
+            assert retriever.retrieve("first")[0].passage_id==80
+            assert faiss.omp_get_max_threads()==3
+        finally:
+            faiss.omp_set_num_threads(old)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(lambda _:worker(),range(4)))
+    assert seen==[2]*4
+
+def test_thread_budget_restored_on_failure(retriever):
+    retriever.settings.faiss_num_threads=2
+    old=faiss.omp_get_max_threads()
+    with pytest.raises(RuntimeError):
+        with dense.faiss_cpu_threads(retriever.settings):
+            assert faiss.omp_get_max_threads()==2
+            raise RuntimeError("search failed")
+    assert faiss.omp_get_max_threads()==old

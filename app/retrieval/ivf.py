@@ -44,4 +44,5 @@ def load_ivf(settings):
         or not 1<=settings.faiss_nprobe<=index.nlist):
         raise ValueError("Invalid IVF index or nprobe")
     index.nprobe=settings.faiss_nprobe
+    index.parallel_mode=settings.faiss_parallel_mode
     return model_hash,m,index

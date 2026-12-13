@@ -17,7 +17,7 @@ from scripts.serving.smoke_search import validate_response
 
 def evaluate(client, qs, labels, ids):
     rows=[]
-    for q in ids:
+    for i,q in enumerate(ids,1):
         data,dt=client.search(qs[q],100,100,False)
         dense=SearchResponse.model_validate(data)
         validate_response(dense,100,100,False)
@@ -36,6 +36,8 @@ def evaluate(client, qs, labels, ids):
             "dense":evaluate_one([{"pid":p} for p in d],labels[q]),
             "reranked":evaluate_one([{"pid":p} for p in r],labels[q]),
             "short":len(d)<100,"dense_client_ms":dt["client_ms"],"rerank100_client_ms":rt["client_ms"]})
+        if i%100==0 or i==len(ids):
+            print(f"Online quality: {i}/{len(ids)}",flush=True)
     return rows
 
 def main():
@@ -48,6 +50,8 @@ def main():
     p.add_argument("--seed",type=int,default=42)
     p.add_argument("--index-type",choices=["flat","ivf_flat"],required=True)
     p.add_argument("--nprobe",type=int)
+    p.add_argument("--parallel-mode",type=int,choices=[0,1,2,3])
+    p.add_argument("--threads",type=int)
     p.add_argument("--execute",action="store_true")
     a=p.parse_args()
     from urllib.parse import urlsplit
@@ -56,6 +60,8 @@ def main():
         p.error("Use a local service or SSH tunnel")
     if a.count<1 or (a.index_type=="ivf_flat" and (a.nprobe is None or a.nprobe<1)) or (a.index_type=="flat" and a.nprobe is not None):
         p.error("Invalid index configuration")
+    if (a.parallel_mode is not None and a.index_type!="ivf_flat") or (a.threads is not None and a.threads<1):
+        p.error("Invalid parallel configuration")
     if not a.execute:
         print("Dry plan:",a)
         return
@@ -70,6 +76,10 @@ def main():
         # Require explicit metadata from new server; schema defaults alone are not identity.
         if data.get("faiss_index_type")!=a.index_type or data.get("faiss_nprobe")!=a.nprobe:
             raise ValueError("Server index configuration mismatch")
+        if a.parallel_mode is not None and data.get("faiss_parallel_mode")!=a.parallel_mode:
+            raise ValueError("Server parallel mode mismatch")
+        if a.threads is not None and data.get("faiss_num_threads")!=a.threads:
+            raise ValueError("Server thread configuration mismatch")
         info=ModelInfoResponse.model_validate(data).model_dump()
         rows=evaluate(client,qs,labels,ids)
         after,_=client.request("GET","/models")

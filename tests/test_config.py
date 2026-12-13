@@ -45,3 +45,20 @@ def test_resource_check(tmp_path):
         settings.validate_resources()
     store.touch()
     settings.validate_resources()
+
+def test_faiss_parallel_environment(monkeypatch):
+    monkeypatch.setenv("FAISS_PARALLEL_MODE","1")
+    monkeypatch.setenv("FAISS_NUM_THREADS","8")
+    settings=Settings(_env_file=None,faiss_index_type="ivf_flat",faiss_device="cpu")
+    assert settings.faiss_parallel_mode==1
+    assert settings.faiss_num_threads==8
+
+@pytest.mark.parametrize("kwargs",[
+    {"faiss_parallel_mode":4,"faiss_index_type":"ivf_flat"},
+    {"faiss_parallel_mode":1,"faiss_index_type":"flat"},
+    {"faiss_num_threads":0},
+    {"faiss_num_threads":8,"faiss_device":"gpu"},
+])
+def test_invalid_faiss_parallel_settings(kwargs):
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None,**kwargs)

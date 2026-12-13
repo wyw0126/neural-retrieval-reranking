@@ -110,6 +110,8 @@ class ModelInfoResponse(ResponseModel):
     faiss_device: Literal["cpu", "gpu"]
     faiss_index_type: Literal["flat", "ivf_flat"] = "flat"
     faiss_nprobe: Annotated[int, Field(ge=1)] | None = None
+    faiss_parallel_mode: Literal[0, 1, 2, 3] | None = None
+    faiss_num_threads: Annotated[int, Field(ge=1)] | None = None
     embedding_dim: Annotated[int, Field(gt=0)]
     document_count: Annotated[int, Field(gt=0)]
     collection_sha256: str

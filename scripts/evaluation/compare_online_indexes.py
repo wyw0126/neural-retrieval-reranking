@@ -23,7 +23,7 @@ def compare(a,b):
         raise ValueError("Expected flat then IVF")
     if any(x[k]!=y[k] for k in ("queries_sha256","qrels_sha256","query_ids","seed")):
         raise ValueError("Different query workload")
-    if any(x["models"][k]!=y["models"][k] for k in x["models"] if k not in ("faiss_index_type","faiss_nprobe")):
+    if any(x["models"][k]!=y["models"][k] for k in x["models"] if k not in ("faiss_index_type","faiss_nprobe","faiss_parallel_mode")):
         raise ValueError("Different model configuration")
     return {"flat":x["metrics"],"ivf":y["metrics"],
         "short_results":{"flat":x["short_results"],"ivf":y["short_results"]},
