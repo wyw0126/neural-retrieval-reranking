@@ -113,7 +113,7 @@ class AgentNodes:
                 "context_dropped":list(context.dropped_items),
                 "protected_passage_ids":state.get("protected_passage_ids",[]),
                 "retained_protected_ids":[e.passage_id for e in context.evidence if e.passage_id in state.get("protected_passage_ids",[])],
-                "context_bytes":context.estimated_tokens}))
+                "context_bytes":context.estimated_tokens})
         return {"context":context,"evidence_rounds":rounds,"trace":event("context",t)}
 
     async def grade(self,state: AgentState):
