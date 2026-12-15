@@ -29,6 +29,17 @@ GROUPS={
 }
 
 
+# Explicit strategy controls; retain legacy A groups for regression tests.
+GROUPS.update({
+    "B0":{**GROUPS["A0"],"query_strategy":"original"},
+    "B1":{**GROUPS["A1"],"query_strategy":"original"},
+    "B2":{**GROUPS["A2"],"query_strategy":"single_rewrite"},
+    "B3":{**GROUPS["A2"],"query_strategy":"multi_query"},
+    "B4":{**GROUPS["A3"],"query_strategy":"multi_query"},
+    "B5":{**GROUPS["A4"],"query_strategy":"multi_query"},
+})
+
+
 def plan(cases,groups,repeat,seed):
     rng=random.Random(seed)
     for rep in range(repeat):
@@ -63,6 +74,11 @@ def run_one(client,case,group,rep,k,n,run_id,judge):
                 raise ValueError("Fresh thread unexpectedly resolved")
             if not GROUPS[group]["auto_route"] and result.route!=("reranked_search" if GROUPS[group]["use_reranker"] else "dense_search"):
                 raise ValueError("Fixed route mismatch")
+            strategy=GROUPS[group].get("query_strategy")
+            if strategy is not None and result.query_strategy!=strategy:
+                raise ValueError("Query strategy mismatch")
+            if strategy=="single_rewrite" and len(result.search_queries)!=1:
+                raise ValueError("Single rewrite returned multiple queries")
             if not GROUPS[group]["rewrite"] and result.rewrite_attempts:
                 raise ValueError("Rewrite unexpectedly ran")
             if not GROUPS[group]["grade"] and result.grader_attempts:
@@ -93,7 +109,7 @@ def run(client,cases,sha,out,groups,k,n,repeat,seed,judge,experiment_label):
     out.mkdir(parents=True,exist_ok=False)
     manifest=dict(run_id=run_id,dataset_sha256=sha,case_ids=[c.case_id for c in cases],
         groups={g:GROUPS[g] for g in groups},retrieve_top_k=k,top_k=n,repeat=repeat,seed=seed,
-        judge=judge,memory_backend=h["memory_backend"],models=models.json(),experiment_label=experiment_label,
+        judge=judge,evaluation_trace=h.get("evaluation_trace",False),memory_backend=h["memory_backend"],models=models.json(),experiment_label=experiment_label,
         client_git_commit=subprocess.run(["git","rev-parse","HEAD"],cwd=ROOT,capture_output=True,text=True,check=False).stdout.strip(),
         started_utc=datetime.now(timezone.utc).isoformat(),expected_requests=len(cases)*len(groups)*repeat)
     (out/"manifest.json").write_text(json.dumps(manifest,indent=2),encoding="utf-8")
@@ -112,7 +128,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--dataset",type=Path,required=True)
     p.add_argument("--output",type=Path,required=True)
-    p.add_argument("--groups",nargs="+",choices=list(GROUPS),default=list(GROUPS))
+    p.add_argument("--groups",nargs="+",choices=list(GROUPS),default=["A0","A1","A2","A3","A4","A5"])
     p.add_argument("--judge",choices=["off","on"],default="off")
     p.add_argument("--experiment-label",required=True,help="Record server commit, LLM/settings/hardware in a non-secret label")
     p.add_argument("--base-url",default="http://127.0.0.1:8000")

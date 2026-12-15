@@ -93,3 +93,18 @@ def test_fusion_deterministic():
     assert [h.rank for h in hits]==[1,2]
     assert hits[0].retrieval_rank==2
     assert scores[20]==pytest.approx(2/62)
+
+
+@pytest.mark.parametrize("strategy,expected",[("original",["ML?"]),("single_rewrite",["query one"]),("multi_query",["query one","query two"])])
+def test_explicit_query_strategy(strategy,expected):
+    s,l=Search(),LLM(["query one","query two"])
+    a=AgentEngine(Settings(_env_file=None),s,l)
+    r=asyncio.run(a.answer("ML?",query_strategy=strategy))
+    assert s.calls==expected
+    assert r["query_strategy"]==strategy
+
+
+def test_conflicting_query_strategy():
+    a=AgentEngine(Settings(_env_file=None),Search(),LLM(["one"]))
+    with pytest.raises(ValueError):
+        asyncio.run(a.answer("ML?",rewrite=False,query_strategy="single_rewrite"))

@@ -99,6 +99,7 @@ def metrics(rows):
         conversation_ms=distribution([r["result"]["conversation_total_ms"] for r in ok]),
         token_usage=distribution([v for v in tokens if v is not None]),
         token_unknown_successes=sum(v is None for v in tokens),
+        initial_query_count=distribution([r["result"]["evidence_rounds"][0]["run_count"] for r in ok if r["result"].get("evidence_rounds")]),
         tool_calls=distribution([len(r["result"]["tool_calls"]) for r in ok]),
         retry_rounds=distribution([r["result"]["retry_count"] for r in ok]),
         routes=dict(Counter(r["result"]["route"] for r in ok)),
@@ -156,7 +157,7 @@ def main():
     m,rows=load_run(a.run)
     groups=list(m["groups"])
     result=dict(manifest=m,groups={g:metrics([r for r in rows if r["group"]==g]) for g in groups},
-        paired={f"{x}_to_{y}":paired(rows,x,y) for x,y in zip(("A0","A1","A2","A3","A4"),("A1","A2","A3","A4","A5")) if x in groups and y in groups},
+        paired={f"{x}_to_{y}":paired(rows,x,y) for x,y in [("A0","A1"),("A1","A2"),("A2","A3"),("A3","A4"),("A4","A5"),("A1","A4"),("B0","B1"),("B1","B2"),("B2","B3"),("B3","B4"),("B4","B5"),("B1","B5")] if x in groups and y in groups},
         limitations=["Qrels are incomplete relevance labels, not QA correctness or entailment labels.",
         "Synthetic abstention cases do not prove corpus absence.",
         "Success-only paired metrics can be selection biased; failures are reported separately.",

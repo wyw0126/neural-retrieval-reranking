@@ -24,6 +24,7 @@ class ChatRequest(SearchRequest):
     thread_id: ThreadID
     auto_route: bool | None=None
     rewrite: bool | None=None
+    query_strategy: Literal["original","adaptive","single_rewrite","multi_query"] | None=None
     grade: bool | None=None
     iterative: bool | None=None
     max_retries: Annotated[int,Field(strict=True,ge=0,le=2)] | None=None
@@ -60,6 +61,7 @@ class ChatResponse(ResponseModel):
     citation_repair_usage: TokenUsage | None=None
     refusal_reason: str | None
     route: str
+    query_strategy: str | None=None
     search_queries: list[str]
     retry_count: NonNegative
     retry_stop: str | None
@@ -179,12 +181,16 @@ async def chat(body: ChatRequest,request: Request,key: Auth):
     n=min(s.rerank_top_k,k) if body.rerank_top_k is None else body.rerank_top_k
     grade=s.agent_grader_enabled if body.grade is None else body.grade
     iterative=s.agent_iterative_enabled if body.iterative is None else body.iterative
+    if (body.query_strategy is not None and body.rewrite is not None
+            and body.rewrite != (body.query_strategy!="original")):
+        return error_response(request,422,"VALIDATION_ERROR","Conflicting rewrite and query strategy")
     if n>k or (iterative and not grade):
         return error_response(request,422,"VALIDATION_ERROR","Invalid top-k or iterative retrieval without grading")
     async def run():
         result=await state.conversation.answer(internal_thread(key,body.thread_id),body.query,
             retrieve_top_k=k,rerank_top_k=n,use_reranker=body.use_reranker,auto_route=body.auto_route,
-            rewrite=body.rewrite,grade=grade,iterative=iterative,max_retries=body.max_retries)
+            rewrite=body.rewrite,grade=grade,iterative=iterative,max_retries=body.max_retries,
+            **({"query_strategy":body.query_strategy} if body.query_strategy is not None else {}))
         return project_response(result,body.thread_id)
     return await bounded(request,run)
 

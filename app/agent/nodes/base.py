@@ -63,7 +63,7 @@ class AgentNodes:
 
     async def rewrite(self,state: AgentState):
         t=perf_counter()
-        queries,result=await rewrite_query(state["query"],self.llm,self.settings.rag_prompt_budget_bytes)
+        queries,result=await rewrite_query(state["query"],self.llm,self.settings.rag_prompt_budget_bytes,strategy=state.get("query_strategy","adaptive"))
         return {"search_query":queries[0],"search_queries":queries,"pending_queries":queries,
                 "rewrite_model":result.model,"rewrite_usage":result.usage,
                 "rewrite_attempts":result.attempts,"trace":event("rewrite",t)}

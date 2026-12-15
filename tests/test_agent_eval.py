@@ -8,9 +8,9 @@ from scripts.evaluation.summarize_agent import distribution,token_total,load_run
 def test_paired_plan():
     cases=[SimpleNamespace(case_id=str(i)) for i in range(4)]
     p=list(plan(cases,list(GROUPS),2,42))
-    assert len(p)==48
+    assert len(p)==4*len(GROUPS)*2
     assert [(c.case_id,g,r) for c,g,r in p]==[(c.case_id,g,r) for c,g,r in plan(cases,list(GROUPS),2,42)]
-    assert len({(c.case_id,g,r) for c,g,r in p})==48
+    assert len({(c.case_id,g,r) for c,g,r in p})==4*len(GROUPS)*2
 
 
 def test_token_unknown():
