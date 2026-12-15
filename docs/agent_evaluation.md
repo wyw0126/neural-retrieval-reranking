@@ -22,3 +22,16 @@ Future M5: fixed E2 candidate cache reranker benchmark (E3/E6-A/BGE large/BGE v2
 Agent generation citation contract failures trigger at most one additional structured regeneration operation (provider and JSON retries remain separately bounded). Invalid evidence mappings are not recoverable. Failed repairs return a separately counted safe refusal; first-pass validity and repair usage are reported. This is structural, not semantic validation. Use the same recovery policy for every group. Enable AGENT_EVALUATION_TRACE=true for actual candidate IDs, per-context-round fusion/evidence IDs and dropped reasons. This also adds candidate IDs to retrieval responses; disable outside controlled evaluation. Missing candidate snapshots are not counted as zero recall.
 
 Legacy A groups remain available. B0/B1 original dense/reranked, B2 single rewrite, B3 adaptive multi-query with RRF, B4 adds grading, B5 adds iterative retrieval. B3 may legitimately generate only one query on simple inputs; report actual initial query counts. B2 vs B3 measures the combined query-expansion/fusion intervention, not an isolated RRF effect. Use multipart cases to exercise expansion; qrels are not gold QA labels. Use new output directories for every run. Do not compare pre-repair and post-repair groups as one ablation. Warm up local retrieval via /search before paid Agent runs.
+
+
+## C0/C1 bounded evidence retention
+C0 is the unchanged B5 policy; C1 enables grader-guided retention on retries.
+At most four prior relevant passages, no more than half the available slots
+and half the serialized context byte budget, are prioritized using their
+previously visible text. Remaining slots use cumulative RRF. The ordinary
+context builder still enforces deduplication and budgets. This is a heuristic,
+not a proof of aspect coverage. Initial retrieval is unchanged. Compare C0/C1
+on identical cases, report actual protected retention, transitions, refusal,
+latency and tokens. Independent LLM calls can produce different queries; use
+deterministic fixture tests to isolate the fusion mechanism. Review answers
+against evidence; do not infer correctness from qrels or HTTP success.

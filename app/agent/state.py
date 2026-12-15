@@ -84,3 +84,6 @@ class AgentState(TypedDict):
     evidence_rounds: Annotated[list[dict], add]
 
     query_strategy: NotRequired[str]
+
+    evidence_retention: NotRequired[bool]
+    protected_passage_ids: NotRequired[list[int]]

@@ -115,3 +115,40 @@ def test_unknown_usage():
     assert accumulate_usage(known,1,SimpleNamespace(usage=None)) is None
     assert accumulate_usage(None,1,SimpleNamespace(usage=known)) is None
     assert accumulate_usage(known,1,None)==known
+
+
+def test_retention_preserves_previous_visible_text():
+    from app.agent.fusion import retain_evidence, fuse_results
+    from app.rag.context import ContextBuilder
+    def response(query,k,n,rerank,ids):
+        return SearchResponse(query=query,requested_retrieve_top_k=k,
+            requested_result_top_k=n,use_reranker=rerank,candidate_count=len(ids),
+            timings_ms={"total":1.},results=[
+                dict(passage_id=pid,text=f"Distinct factual content {pid} "+str(pid)*40,
+                     retrieval_score=.5,rerank_score=2.,rank=i,retrieval_rank=i)
+                for i,pid in enumerate(ids,1)])
+    settings=Settings(_env_file=None)
+    initial=response("cost",10,2,True,[10,20])
+    context=ContextBuilder(settings).build(initial.results)
+    grade=GradeDecision(verdict="insufficient",relevant_evidence_ids=[1],missing_information=["environment"])
+    runs=[initial,response("environment",10,2,True,[30,40]),
+          response("impact",10,2,True,[30,40])]
+    baseline,_=fuse_results(runs,2)
+    assert [h.passage_id for h in baseline]==[30,40]
+    hits,_,protected=retain_evidence(runs,2,context,grade,10,6000)
+    assert protected==[10]
+    assert [h.passage_id for h in hits]==[10,30]
+    final=ContextBuilder(settings).build(hits)
+    assert final.evidence[0].text==context.evidence[0].text
+    assert final.estimated_tokens<=6000
+
+
+def test_retention_graph():
+    r,s,l=run(["insufficient","sufficient"],[["new facts"]],evidence_retention=True)
+    assert r["evidence_retention"] is True
+    assert {e["passage_id"] for e in r["evidence"]}=={1,2}
+
+
+def test_retention_requires_iteration():
+    with pytest.raises(ValueError):
+        run([],[],iterative=False,evidence_retention=True)

@@ -64,7 +64,7 @@ class AgentEngine:
         self.graph=builder.compile()
 
     async def answer(self,query: str,*,retrieve_top_k: int | None=None,
-                     rerank_top_k: int | None=None,use_reranker: bool=True,auto_route: bool | None=None,rewrite: bool | None=None,grade: bool | None=None,iterative: bool | None=None,max_retries: int | None=None,query_strategy: str | None=None):
+                     rerank_top_k: int | None=None,use_reranker: bool=True,auto_route: bool | None=None,rewrite: bool | None=None,grade: bool | None=None,iterative: bool | None=None,max_retries: int | None=None,query_strategy: str | None=None,evidence_retention: bool=False):
         body=SearchRequest(query=query,retrieve_top_k=retrieve_top_k,
                            rerank_top_k=rerank_top_k,use_reranker=use_reranker)
         k=self.settings.retrieve_top_k if body.retrieve_top_k is None else body.retrieve_top_k
@@ -95,6 +95,8 @@ class AgentEngine:
             raise ValueError("max_retries must be an integer between 0 and 2")
         if iterative_enabled and not grader_enabled:
             raise ValueError("Iterative retrieval requires evidence grading")
+        if type(evidence_retention) is not bool or (evidence_retention and not iterative_enabled):
+            raise ValueError("Evidence retention requires iterative retrieval")
         initial: AgentState={"query":body.query,"search_query":body.query,"retrieve_top_k":k,
             "rerank_top_k":n,"use_reranker":body.use_reranker,"retry_count":0,"trace":[],"tool_calls":[],"auto_route":auto,
             "route":"reranked_search" if body.use_reranker else "dense_search",
@@ -102,7 +104,7 @@ class AgentEngine:
             "query_strategy":strategy,"rewrite_enabled":rewrite_enabled,"search_queries":[body.query],
             "rewrite_model":None,"rewrite_usage":None,"rewrite_attempts":0,
             "grader_enabled":grader_enabled,"grade":None,"grader_model":None,"grader_usage":None,"grader_attempts":0,
-            "iterative_enabled":iterative_enabled,"max_retries":limit,
+            "iterative_enabled":iterative_enabled,"max_retries":limit,"evidence_retention":evidence_retention,
             "pending_queries":[body.query],"retry_stop":None,"retry_model":None,
             "retry_usage":None,"retry_attempts":0,"grade_history":[],"evidence_rounds":[]}
         started=perf_counter()
@@ -112,7 +114,7 @@ class AgentEngine:
         routing={"route":final["route"],"route_source":final["route_source"],
                  "router_model":final["router_model"],"router_attempts":final["router_attempts"],
                  "router_usage":final["router_usage"].model_dump(mode="json") if final["router_usage"] else None}
-        routing.update(query_strategy=strategy,search_queries=final["search_queries"],rewrite_model=final["rewrite_model"],
+        routing.update(evidence_retention=evidence_retention,query_strategy=strategy,search_queries=final["search_queries"],rewrite_model=final["rewrite_model"],
                        rewrite_attempts=final["rewrite_attempts"],
                        rewrite_usage=final["rewrite_usage"].model_dump(mode="json") if final["rewrite_usage"] else None)
         routing.update(evidence_grade=final["grade"].model_dump(mode="json") if final["grade"] is not None else None,

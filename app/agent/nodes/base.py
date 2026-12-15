@@ -15,7 +15,7 @@ from app.rag.schemas import RAGAnswer
 from app.agent.tools import ToolRegistry
 from app.agent.router import choose_route, social_reply
 from app.agent.rewrite import rewrite_query
-from app.agent.fusion import fuse_results
+from app.agent.fusion import fuse_results, retain_evidence
 from app.agent.grader import grade_evidence
 from app.agent.iterative import plan_retry, accumulate_usage
 
@@ -79,8 +79,13 @@ class AgentNodes:
             runs.append(search)
             calls.append({"name":name,"retrieve_top_k":search.requested_retrieve_top_k,
                 "top_k":search.requested_result_top_k,"result_count":len(search.results)})
-        hits,scores=fuse_results(runs,state["rerank_top_k"])
-        return {"search":runs[0],"search_runs":runs,"fused_hits":hits,"fusion_scores":scores,
+        protected=[]
+        if state.get("evidence_retention",False) and state["retry_count"]>0 and state.get("grade") is not None:
+            hits,scores,protected=retain_evidence(runs,state["rerank_top_k"],state["context"],state["grade"],
+                self.settings.rag_max_evidence,self.settings.rag_context_budget)
+        else:
+            hits,scores=fuse_results(runs,state["rerank_top_k"])
+        return {"search":runs[0],"search_runs":runs,"fused_hits":hits,"fusion_scores":scores,"protected_passage_ids":protected,
                 "tool_calls":calls,"trace":event("retrieve",t)}
 
     async def retry(self,state: AgentState):
@@ -105,7 +110,10 @@ class AgentNodes:
             rounds.append({"round":state["retry_count"],"run_count":len(state["search_runs"]),
                 "fusion_result_ids":[h.passage_id for h in state["fused_hits"]],
                 "context_evidence_ids":[e.passage_id for e in context.evidence],
-                "context_dropped":list(context.dropped_items)})
+                "context_dropped":list(context.dropped_items),
+                "protected_passage_ids":state.get("protected_passage_ids",[]),
+                "retained_protected_ids":[e.passage_id for e in context.evidence if e.passage_id in state.get("protected_passage_ids",[])],
+                "context_bytes":context.estimated_tokens}))
         return {"context":context,"evidence_rounds":rounds,"trace":event("context",t)}
 
     async def grade(self,state: AgentState):

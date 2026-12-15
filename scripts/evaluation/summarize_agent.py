@@ -67,6 +67,35 @@ def stage_metrics(rows):
     return {k:{"mean":avg(v),"n":len(v)} for k,v in values.items()}
 
 
+def retention_metrics(rows):
+    transitions=[]
+    protected=[]
+    initial_final=[]
+    retry_requests=0
+    for row in rows:
+        if row["status"]!="ok":
+            continue
+        rounds=row["result"].get("evidence_rounds",[])
+        if len(rounds)<2:
+            continue
+        retry_requests+=1
+        initial=set(rounds[0]["context_evidence_ids"])
+        final=set(rounds[-1]["context_evidence_ids"])
+        if initial:
+            initial_final.append(len(initial&final)/len(initial))
+        for a,b in zip(rounds,rounds[1:]):
+            previous=set(a["context_evidence_ids"])
+            current=set(b["context_evidence_ids"])
+            if previous:
+                transitions.append(len(previous&current)/len(previous))
+            requested=set(b.get("protected_passage_ids",[]))
+            if requested:
+                protected.append(len(requested&current)/len(requested))
+    return dict(retry_requests=retry_requests,transition_retention=distribution(transitions),
+                initial_final_retention=distribution(initial_final),
+                protected_retention=distribution(protected))
+
+
 def metrics(rows):
     ok=[r for r in rows if r["status"]=="ok"]
     positives=[r for r in rows if r["case"]["expected_answerable"]]
@@ -89,7 +118,7 @@ def metrics(rows):
         grounded_answer_rate_all=ratio(len(answered),len(rows)),
         proxy_false_refusal_rate_all=ratio(sum(refused(r) for r in positives),len(positives)),
         synthetic_refusal_rate_all=ratio(sum(refused(r) for r in negatives),len(negatives)),
-        stage_metrics=stage_metrics(rows),
+        stage_metrics=stage_metrics(rows),retention_metrics=retention_metrics(rows),
         gold_successes=len(gold),evidence_hit_qrels=avg([hit(r) for r in gold]),
         evidence_recall_qrels=avg([len(set(r["case"]["gold_passage_ids"]) & {e["passage_id"] for e in r["result"]["evidence"]})/len(r["case"]["gold_passage_ids"]) for r in gold]),
         cited_qrels_hit=avg([bool(set(r["case"]["gold_passage_ids"]) & {e["passage_id"] for e in r["result"]["cited_evidence"]}) for r in gold]),
@@ -157,7 +186,7 @@ def main():
     m,rows=load_run(a.run)
     groups=list(m["groups"])
     result=dict(manifest=m,groups={g:metrics([r for r in rows if r["group"]==g]) for g in groups},
-        paired={f"{x}_to_{y}":paired(rows,x,y) for x,y in [("A0","A1"),("A1","A2"),("A2","A3"),("A3","A4"),("A4","A5"),("A1","A4"),("B0","B1"),("B1","B2"),("B2","B3"),("B3","B4"),("B4","B5"),("B1","B5")] if x in groups and y in groups},
+        paired={f"{x}_to_{y}":paired(rows,x,y) for x,y in [("A0","A1"),("A1","A2"),("A2","A3"),("A3","A4"),("A4","A5"),("A1","A4"),("B0","B1"),("B1","B2"),("B2","B3"),("B3","B4"),("B4","B5"),("B1","B5"),("C0","C1"),("B1","C1")] if x in groups and y in groups},
         limitations=["Qrels are incomplete relevance labels, not QA correctness or entailment labels.",
         "Synthetic abstention cases do not prove corpus absence.",
         "Success-only paired metrics can be selection biased; failures are reported separately.",

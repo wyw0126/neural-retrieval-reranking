@@ -37,6 +37,8 @@ GROUPS.update({
     "B3":{**GROUPS["A2"],"query_strategy":"multi_query"},
     "B4":{**GROUPS["A3"],"query_strategy":"multi_query"},
     "B5":{**GROUPS["A4"],"query_strategy":"multi_query"},
+    "C0":{**GROUPS["A4"],"query_strategy":"multi_query","evidence_retention":False},
+    "C1":{**GROUPS["A4"],"query_strategy":"multi_query","evidence_retention":True},
 })
 
 
@@ -74,6 +76,8 @@ def run_one(client,case,group,rep,k,n,run_id,judge):
                 raise ValueError("Fresh thread unexpectedly resolved")
             if not GROUPS[group]["auto_route"] and result.route!=("reranked_search" if GROUPS[group]["use_reranker"] else "dense_search"):
                 raise ValueError("Fixed route mismatch")
+            if result.evidence_retention!=GROUPS[group].get("evidence_retention",False):
+                raise ValueError("Evidence retention setting mismatch")
             strategy=GROUPS[group].get("query_strategy")
             if strategy is not None and result.query_strategy!=strategy:
                 raise ValueError("Query strategy mismatch")
