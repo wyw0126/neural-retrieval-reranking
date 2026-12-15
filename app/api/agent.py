@@ -2,6 +2,7 @@
 import asyncio
 import hashlib
 import hmac
+import logging
 from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
@@ -52,6 +53,11 @@ class ChatResponse(ResponseModel):
     evidence: list[EvidenceResponse]
     cited_evidence: list[EvidenceResponse]
     citation_report: CitationReportResponse
+    citation_first_pass_valid: bool | None=None
+    citation_error_code: str | None=None
+    citation_repair_status: str="not_run"
+    citation_repair_attempts: NonNegative=0
+    citation_repair_usage: TokenUsage | None=None
     refusal_reason: str | None
     route: str
     search_queries: list[str]
@@ -114,7 +120,7 @@ def internal_thread(key,thread_id):
 
 
 def project_response(result,thread_id):
-    data={name:result[name] for name in ChatResponse.model_fields if name!="thread_id"}
+    data={name:result[name] for name in ChatResponse.model_fields if name!="thread_id" and name in result}
     return ChatResponse.model_validate({**data,"thread_id":thread_id})
 
 
@@ -139,7 +145,8 @@ async def bounded(request,operation):
         return error_response(request,504,"AGENT_TIMEOUT","Agent deadline exceeded; submitted turn may still complete")
     except PromptBudgetError:
         return error_response(request,422,"AGENT_PROMPT_BUDGET","Agent prompt budget exceeded")
-    except RAGCitationError:
+    except RAGCitationError as exc:
+        logging.getLogger(__name__).warning("Agent citation validation failed: %s", exc.code)
         return error_response(request,502,"AGENT_CITATION_INVALID","Generated answer failed citation validation")
     except LLMConfigurationError:
         return error_response(request,503,"AGENT_UNAVAILABLE","Model configuration unavailable")

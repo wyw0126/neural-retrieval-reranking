@@ -65,8 +65,25 @@ def test_empty():
 
 
 def test_invalid_citation():
-    with pytest.raises(RAGCitationError):
-        asyncio.run(engine(llm=LLM(citation=9)).answer("ML?"))
+    r=asyncio.run(engine(llm=LLM(citation=9)).answer("ML?"))
+    assert r["answer"]["insufficient_evidence"] and not r["cited_evidence"]
+    assert r["citation_first_pass_valid"] is False
+    assert r["citation_error_code"]=="UNKNOWN_EVIDENCE_ID"
+    assert r["citation_repair_status"]=="failed"
+    assert r["citation_repair_attempts"]==1
+    assert r["citation_repair_usage"]["total_tokens"]==15
+    assert r["refusal_reason"]=="citation_repair_failed"
+
+
+def test_citation_repair_success():
+    class Recover(LLM):
+        async def chat_json(self,*args,**kwargs):
+            self.citation=9 if not self.calls else 1
+            return await super().chat_json(*args,**kwargs)
+    r=asyncio.run(engine(llm=Recover()).answer("ML?"))
+    assert r["citation_repair_status"]=="passed"
+    assert not r["answer"]["insufficient_evidence"]
+    assert r["cited_evidence"][0]["passage_id"]==42
 
 
 @pytest.mark.parametrize("verdict",["supported","unsupported","uncertain"])

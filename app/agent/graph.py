@@ -115,6 +115,11 @@ class AgentEngine:
                        retry_attempts=final["retry_attempts"],max_retries=limit,
                        retry_usage=final["retry_usage"].model_dump(mode="json") if final["retry_usage"] else None,
                        grade_history=final["grade_history"])
+        routing.update(citation_first_pass_valid=final.get("citation_first_pass_valid"),
+                       citation_error_code=final.get("citation_error_code"),
+                       citation_repair_status=final.get("citation_repair_status","not_run"),
+                       citation_repair_attempts=final.get("citation_repair_attempts",0),
+                       citation_repair_usage=final["citation_repair_usage"].model_dump(mode="json") if final.get("citation_repair_usage") else None)
         if final["route"] in ("direct","unsupported"):
             direct=final["route"]=="direct"
             # Direct social replies are explicitly non-grounded, not RAGAnswer objects.

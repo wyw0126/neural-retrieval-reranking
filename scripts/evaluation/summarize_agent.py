@@ -27,6 +27,7 @@ def distribution(xs):
 def token_total(d):
     parts=[(d[k+"_usage"],d[k+"_attempts"]) for k in ("router","rewrite","grader","retry","judge")]
     parts += [(d["usage"],d["attempts"]),(d["memory"]["resolution_usage"],d["memory"]["resolution_attempts"])]
+    parts.append((d.get("citation_repair_usage"),d.get("citation_repair_attempts",0)))
     if any(u is None and a>0 for u,a in parts):
         return None
     return sum(u["total_tokens"] if u is not None else 0 for u,a in parts)
@@ -51,6 +52,10 @@ def metrics(rows):
         for e in r["result"]["trace"]:
             stages.setdefault(e["node"],[]).append(e["elapsed_ms"])
     return dict(requests=len(rows),successes=len(ok),success_rate=ratio(len(ok),len(rows)),
+        citation_first_pass_failures=sum(r["result"].get("citation_first_pass_valid") is False for r in ok),
+        citation_repair_status=dict(Counter(r["result"].get("citation_repair_status","unrecorded") for r in ok)),
+        citation_error_codes=dict(Counter(r["result"]["citation_error_code"] for r in ok if r["result"].get("citation_error_code"))),
+        citation_induced_refusals=sum(r["result"]["refusal_reason"]=="citation_repair_failed" for r in ok),
         errors=dict(Counter(r.get("error_code","UNKNOWN") for r in rows if r["status"]!="ok")),
         grounded_answer_rate_all=ratio(len(answered),len(rows)),
         proxy_false_refusal_rate_all=ratio(sum(refused(r) for r in positives),len(positives)),

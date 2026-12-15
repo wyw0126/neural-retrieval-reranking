@@ -7,7 +7,10 @@ from app.config import Settings
 from app.rag.chain import SearchBackend, GenerationBackend
 from app.rag.context import ContextBuilder
 from app.rag.prompts import PromptBuilder
-from app.rag.citations import CitationValidator, CitationReport
+from app.rag.citations import CitationValidator, CitationReport, RAGCitationError
+from app.llm.schemas import ChatMessage
+from app.llm.client import message_bytes, prepare_json_messages
+from app.llm.exceptions import LLMRequestError, LLMResponseError
 from app.rag.schemas import RAGAnswer
 from app.agent.tools import ToolRegistry
 from app.agent.router import choose_route, social_reply
@@ -125,8 +128,45 @@ class AgentNodes:
     async def validate(self,state: AgentState):
         t=perf_counter()
         answer=state["answer"]
-        cited,report=self.validator.validate(answer,state["context"].evidence)
-        reason="model_insufficient_evidence" if answer.insufficient_evidence else None
+        first_error=None
+        repair_attempts=0
+        repair_usage=None
+        repair_status="not_needed"
+        try:
+            cited,report=self.validator.validate(answer,state["context"].evidence)
+        except RAGCitationError as exc:
+            if exc.code not in {"INVALID_CITATION_FORMAT","REFUSAL_WITH_CITATIONS",
+                               "UNKNOWN_EVIDENCE_ID","INLINE_CITATION_MISMATCH"}:
+                raise
+            first_error=exc.code
+            # Regenerate from original evidence, never trust or publish the invalid answer.
+            prompt=self.prompt_builder.build(state["query"],state["context"])
+            messages=[*prompt.messages,ChatMessage(role="user",content=
+                "Previous answer violated the citation contract ("+first_error+
+                "). Generate a new complete answer from the original evidence. "
+                "If insufficient, return a refusal without any citation markers.")]
+            repair_status="budget_skipped"
+            if message_bytes(prepare_json_messages(messages,RAGAnswer))+prompt.retry_reserve_bytes<=prompt.budget:
+                repair_status="failed"
+                repair_attempts=1
+                try:
+                    answer,result=await self.llm.chat_json(messages,RAGAnswer,max_message_bytes=prompt.budget)
+                    repair_attempts=result.attempts
+                    repair_usage=result.usage
+                    answer=RAGAnswer.model_validate(answer.model_dump(),strict=True)
+                    cited,report=self.validator.validate(answer,state["context"].evidence)
+                    repair_status="passed"
+                except RAGCitationError as repair_error:
+                    if repair_error.code=="INVALID_EVIDENCE_MAPPING":
+                        raise
+                except (LLMRequestError,LLMResponseError):
+                    repair_status="upstream_failed"
+            if repair_status!="passed":
+                answer=RAGAnswer(answer="当前证据无法形成符合引用要求的回答。 / A valid cited answer could not be generated.",
+                                 citations=[],insufficient_evidence=True)
+                cited,report=self.validator.validate(answer,state["context"].evidence)
+        reason=("citation_repair_failed" if first_error and repair_status!="passed" else
+                "model_insufficient_evidence" if answer.insufficient_evidence else None)
         judge=None
         if self.settings.rag_semantic_validation and not answer.insufficient_evidence:
             report,judge=await self.validator.judge(state["query"],answer,cited,report)
@@ -136,6 +176,9 @@ class AgentNodes:
                 cited=()
                 reason="semantic_"+report.semantic_status
         return {"answer":answer,"cited_evidence":cited,"citation_report":report,
+                "citation_first_pass_valid":first_error is None,"citation_error_code":first_error,
+                "citation_repair_status":repair_status,"citation_repair_attempts":repair_attempts,
+                "citation_repair_usage":repair_usage,
                 "refusal_reason":reason,"judge_model":judge.model if judge else None,
                 "judge_usage":judge.usage if judge else None,"judge_attempts":judge.attempts if judge else 0,
                 "trace":event("validate",t,"refused" if reason else "ok")}

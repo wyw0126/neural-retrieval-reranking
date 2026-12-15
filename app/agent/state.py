@@ -74,3 +74,9 @@ class AgentState(TypedDict):
     judge_usage: NotRequired[TokenUsage | None]
     judge_attempts: NotRequired[int]
     prompt_bytes: NotRequired[int]
+
+    citation_first_pass_valid: NotRequired[bool]
+    citation_error_code: NotRequired[str | None]
+    citation_repair_status: NotRequired[str]
+    citation_repair_attempts: NotRequired[int]
+    citation_repair_usage: NotRequired[TokenUsage | None]

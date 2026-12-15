@@ -16,6 +16,10 @@ from app.rag.schemas import RAGAnswer
 class RAGCitationError(ValueError):
     """Citation contract violation; never return the invalid generated answer."""
 
+    def __init__(self, message, *, code="CITATION_CONTRACT_ERROR"):
+        super().__init__(message)
+        self.code = code
+
 
 class CitationJudgeBackend(Protocol):
     async def chat_json(self, messages, schema, *, max_message_bytes: int | None = None): ...
@@ -64,7 +68,7 @@ class CitationValidator:
     def validate(self, answer: RAGAnswer, evidence: tuple[Evidence, ...]) -> tuple[tuple[Evidence, ...], CitationReport]:
         by_id = {e.evidence_id: e for e in evidence}
         if len(by_id) != len(evidence) or tuple(by_id) != tuple(range(1, len(evidence)+1)):
-            raise RAGCitationError("Invalid evidence identity mapping")
+            raise RAGCitationError("Invalid evidence identity mapping", code="INVALID_EVIDENCE_MAPPING")
         # Revalidate in case a caller mutated the Pydantic model's citation list.
         answer = RAGAnswer.model_validate(answer.model_dump(), strict=True)
         inline = []
@@ -74,19 +78,19 @@ class CitationValidator:
                 # Reject nested markers, not ordinary nonnumeric bracketed prose.
                 if ((match.start() > 0 and answer.answer[match.start()-1] == "[")
                         or (match.end() < len(answer.answer) and answer.answer[match.end()] == "]")):
-                    raise RAGCitationError("Invalid inline citation format")
+                    raise RAGCitationError("Invalid inline citation format", code="INVALID_CITATION_FORMAT")
                 inline.append(int(value))
             elif NUMERIC_GROUP.fullmatch(value):
-                raise RAGCitationError("Invalid inline citation format; use separate [1] [2] markers")
+                raise RAGCitationError("Invalid inline citation format; use separate [1] [2] markers", code="INVALID_CITATION_FORMAT")
         unique_inline = tuple(dict.fromkeys(inline))
         if answer.insufficient_evidence:
             if inline:
-                raise RAGCitationError("Refusal must not contain inline citations")
+                raise RAGCitationError("Refusal must not contain inline citations", code="REFUSAL_WITH_CITATIONS")
             return (), CitationReport("not_applicable", "not_run", ())
         if any(i not in by_id for i in (*answer.citations, *unique_inline)):
-            raise RAGCitationError("Generated citation ID is outside selected evidence")
+            raise RAGCitationError("Generated citation ID is outside selected evidence", code="UNKNOWN_EVIDENCE_ID")
         if set(unique_inline) != set(answer.citations):
-            raise RAGCitationError("Inline citation IDs do not match citations list")
+            raise RAGCitationError("Inline citation IDs do not match citations list", code="INLINE_CITATION_MISMATCH")
         return tuple(by_id[i] for i in answer.citations), CitationReport(
             "passed", "not_run", unique_inline)
 
