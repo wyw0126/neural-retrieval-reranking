@@ -80,6 +80,7 @@ class SearchResponse(ResponseModel):
     candidate_count: Annotated[int, Field(ge=0, le=200)]
     results: list[SearchHitResponse]
     timings_ms: dict[str, Annotated[FiniteFloat, Field(ge=0)]]
+    dense_candidate_ids: list[PassageID] | None = None
 
 
 class RerankedDocumentResponse(ResponseModel):

@@ -31,6 +31,7 @@ class SearchResponse:
     candidate_count: int
     results: tuple[SearchHit, ...]
     timings_ms: dict[str, float]
+    dense_candidate_ids: tuple[int, ...] | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -144,4 +145,5 @@ class RetrievalEngine:
              "reranking": (finished-looked_up)*1000 if use_reranker and documents else 0.0,
              "result_assembly": (finished-looked_up)*1000 if not (use_reranker and documents) else 0.0,
              "total": (finished-started)*1000},
+            tuple(ids) if self.settings.agent_evaluation_trace else None,
         )

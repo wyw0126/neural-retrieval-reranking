@@ -38,6 +38,35 @@ def hit(row):
     return bool(gold & {e["passage_id"] for e in row["result"]["evidence"]})
 
 
+def stage_metrics(rows):
+    values={}
+    def record(name, ids, gold):
+        if ids is not None:
+            values.setdefault(name,[]).append(len(set(ids)&gold)/len(gold))
+    for row in rows:
+        if row["status"]!="ok" or not row["case"]["gold_passage_ids"]:
+            continue
+        gold=set(row["case"]["gold_passage_ids"])
+        d=row["result"]
+        runs=d["retrieval_runs"]
+        rounds=d.get("evidence_rounds",[])
+        if not runs or not rounds:
+            continue
+        # Initial round may contain multiple search runs. Its end is inferred
+        # from the first context snapshot's explicitly recorded run count.
+        initial=runs[:rounds[0]["run_count"]] if "run_count" in rounds[0] else runs[:1]
+        for name,subset in (("initial",initial),("all",runs)):
+            for key,label in (("dense_candidate_ids","dense_union"),("ranked_result_ids","ranked_union")):
+                if subset and all(r.get(key) is not None for r in subset):
+                    record(name+"_"+label+"_recall", [pid for r in subset for pid in r[key]],gold)
+        for name,round_ in (("initial",rounds[0]),("final",rounds[-1])):
+            record(name+"_fusion_recall",round_["fusion_result_ids"],gold)
+            record(name+"_context_recall",round_["context_evidence_ids"],gold)
+        values.setdefault("retry_context_recall_gain",[]).append(
+            (len(set(rounds[-1]["context_evidence_ids"])&gold)-len(set(rounds[0]["context_evidence_ids"])&gold))/len(gold))
+    return {k:{"mean":avg(v),"n":len(v)} for k,v in values.items()}
+
+
 def metrics(rows):
     ok=[r for r in rows if r["status"]=="ok"]
     positives=[r for r in rows if r["case"]["expected_answerable"]]
@@ -60,6 +89,7 @@ def metrics(rows):
         grounded_answer_rate_all=ratio(len(answered),len(rows)),
         proxy_false_refusal_rate_all=ratio(sum(refused(r) for r in positives),len(positives)),
         synthetic_refusal_rate_all=ratio(sum(refused(r) for r in negatives),len(negatives)),
+        stage_metrics=stage_metrics(rows),
         gold_successes=len(gold),evidence_hit_qrels=avg([hit(r) for r in gold]),
         evidence_recall_qrels=avg([len(set(r["case"]["gold_passage_ids"]) & {e["passage_id"] for e in r["result"]["evidence"]})/len(r["case"]["gold_passage_ids"]) for r in gold]),
         cited_qrels_hit=avg([bool(set(r["case"]["gold_passage_ids"]) & {e["passage_id"] for e in r["result"]["cited_evidence"]}) for r in gold]),

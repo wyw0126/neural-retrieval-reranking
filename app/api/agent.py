@@ -63,6 +63,7 @@ class ChatResponse(ResponseModel):
     search_queries: list[str]
     retry_count: NonNegative
     retry_stop: str | None
+    evidence_rounds: list[dict]=Field(default_factory=list)
     grade_history: list[dict]
     evidence_grade: dict | None
     tool_calls: list[dict]
@@ -164,7 +165,7 @@ async def bounded(request,operation):
 async def health(request: Request,key: Auth):
     s=request.app.state.settings
     return {"status":"ok","ready":True,"memory_backend":s.agent_memory_backend,
-            "semantic_validation":s.rag_semantic_validation}
+            "semantic_validation":s.rag_semantic_validation,"evaluation_trace":s.agent_evaluation_trace}
 
 
 ERRORS={code:{"model":ErrorResponse} for code in (401,422,429,502,503,504)}

@@ -80,3 +80,5 @@ class AgentState(TypedDict):
     citation_repair_status: NotRequired[str]
     citation_repair_attempts: NotRequired[int]
     citation_repair_usage: NotRequired[TokenUsage | None]
+
+    evidence_rounds: Annotated[list[dict], add]

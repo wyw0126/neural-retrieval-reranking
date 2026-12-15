@@ -57,6 +57,7 @@ class ContextResult:
     input_count: int
     dropped: dict[str, int]
     count_method: str
+    dropped_items: tuple[dict, ...] = ()
 
 
 def render(evidence: Iterable[Evidence]) -> str:
@@ -77,6 +78,7 @@ class ContextBuilder:
         seen_ids = set()
         seen_text = set()
         seen_shingles = []
+        dropped_items = []
         dropped = dict(invalid=0, duplicate_id=0, duplicate_text=0, near_duplicate=0, budget=0, limit=0)
         for hit in sorted(hits, key=lambda h: h.rank):
             if (hit.passage_id < 0 or hit.rank < 1 or hit.retrieval_rank < 1
@@ -84,21 +86,26 @@ class ContextBuilder:
                     or not isfinite(hit.retrieval_score)
                     or (hit.rerank_score is not None and not isfinite(hit.rerank_score))):
                 dropped["invalid"] += 1
+                dropped_items.append({"passage_id": hit.passage_id, "reason": "invalid"})
                 continue
             if hit.passage_id in seen_ids:
                 dropped["duplicate_id"] += 1
+                dropped_items.append({"passage_id": hit.passage_id, "reason": "duplicate_id"})
                 continue
             normalized = normalize(hit.text)
             if normalized in seen_text:
                 dropped["duplicate_text"] += 1
+                dropped_items.append({"passage_id": hit.passage_id, "reason": "duplicate_text"})
                 continue
             grams = shingles(normalized)
             if grams and any(len(grams & old)/len(grams | old) >= self.settings.rag_dedup_threshold
                              for old in seen_shingles):
                 dropped["near_duplicate"] += 1
+                dropped_items.append({"passage_id": hit.passage_id, "reason": "near_duplicate"})
                 continue
             if len(selected) >= self.settings.rag_max_evidence:
                 dropped["limit"] += 1
+                dropped_items.append({"passage_id": hit.passage_id, "reason": "limit"})
                 continue
             text = hit.text.strip()
             def item(prefix):
@@ -121,6 +128,7 @@ class ContextBuilder:
                 if (not prefix or self.count_tokens(prefix) < self.settings.rag_min_document_budget
                         or not fits(prefix)):
                     dropped["budget"] += 1
+                    dropped_items.append({"passage_id": hit.passage_id, "reason": "budget"})
                     continue
                 evidence = item(prefix)
             else:
@@ -134,4 +142,4 @@ class ContextBuilder:
         estimated = self.count_tokens(context)
         if estimated > budget:
             raise ValueError("Context budget too small for serialization")
-        return ContextResult(tuple(selected), context, estimated, budget, len(hits), dropped, self.count_method)
+        return ContextResult(tuple(selected), context, estimated, budget, len(hits), dropped, self.count_method, tuple(dropped_items))

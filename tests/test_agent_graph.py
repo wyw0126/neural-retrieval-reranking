@@ -122,3 +122,12 @@ def test_state_isolation():
 def test_dense_tool_path():
     r=asyncio.run(engine().answer("ML?",retrieve_top_k=3,use_reranker=False))
     assert r["tool_calls"]==[{"name":"dense_search","retrieve_top_k":3,"top_k":3,"result_count":1}]
+
+
+def test_evaluation_trace():
+    r=asyncio.run(engine(agent_evaluation_trace=True).answer("ML?"))
+    assert r["retrieval_runs"][0]["ranked_result_ids"]==[42]
+    assert r["retrieval_runs"][0]["dense_candidate_ids"] is None
+    assert r["evidence_rounds"][0]["fusion_result_ids"]==[42]
+    assert r["evidence_rounds"][0]["context_evidence_ids"]==[42]
+    assert r["evidence_rounds"][0]["run_count"]==1

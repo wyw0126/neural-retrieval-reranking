@@ -97,7 +97,7 @@ class AgentEngine:
             "grader_enabled":grader_enabled,"grade":None,"grader_model":None,"grader_usage":None,"grader_attempts":0,
             "iterative_enabled":iterative_enabled,"max_retries":limit,
             "pending_queries":[body.query],"retry_stop":None,"retry_model":None,
-            "retry_usage":None,"retry_attempts":0,"grade_history":[]}
+            "retry_usage":None,"retry_attempts":0,"grade_history":[],"evidence_rounds":[]}
         started=perf_counter()
         final=await self.graph.ainvoke(initial,config={"recursion_limit":32})
         # Publish only final validated output and bounded operational trace.
@@ -114,7 +114,7 @@ class AgentEngine:
         routing.update(retry_stop=final["retry_stop"],retry_model=final["retry_model"],
                        retry_attempts=final["retry_attempts"],max_retries=limit,
                        retry_usage=final["retry_usage"].model_dump(mode="json") if final["retry_usage"] else None,
-                       grade_history=final["grade_history"])
+                       grade_history=final["grade_history"], evidence_rounds=final["evidence_rounds"])
         routing.update(citation_first_pass_valid=final.get("citation_first_pass_valid"),
                        citation_error_code=final.get("citation_error_code"),
                        citation_repair_status=final.get("citation_repair_status","not_run"),
@@ -154,6 +154,6 @@ class AgentEngine:
                 "judge_attempts":final["judge_attempts"],"trace":final["trace"],
                 "tool_calls":final["tool_calls"],
                 "retrieval_timings_ms":timings,
-                "retrieval_runs":[{"query":r.query,"candidate_count":r.candidate_count,"result_count":len(r.results),"timings_ms":r.timings_ms} for r in runs],
+                "retrieval_runs":[{"query":r.query,"candidate_count":r.candidate_count,"result_count":len(r.results),"timings_ms":r.timings_ms, **({"dense_candidate_ids":r.dense_candidate_ids,"ranked_result_ids":[h.passage_id for h in r.results]} if self.settings.agent_evaluation_trace else {})} for r in runs],
                 "fusion_scores":{str(k):v for k,v in final["fusion_scores"].items()},
                 "total_ms":(perf_counter()-started)*1000}

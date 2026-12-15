@@ -48,6 +48,7 @@ class Settings(BaseSettings):
     llm_json_retries: int = Field(default=1, ge=0, le=3)
 
     agent_enabled: bool = False
+    agent_evaluation_trace: bool = False
     agent_api_key: SecretStr = SecretStr("")
     agent_max_concurrent_requests: int = Field(default=4, ge=1, le=100)
     agent_request_timeout: float = Field(default=180.0, gt=0, le=900)
