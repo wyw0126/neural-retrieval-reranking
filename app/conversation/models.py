@@ -1,0 +1,55 @@
+"""Business tables, deliberately separate from LangGraph checkpoint tables."""
+from datetime import datetime
+from uuid import UUID, uuid4
+
+from sqlalchemy import (BigInteger, Integer, JSON, CheckConstraint, DateTime, ForeignKey, Identity,
+                        Index, String, Text, UniqueConstraint, Uuid, func, text)
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class User(Base):
+    __tablename__ = "users"
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    username: Mapped[str] = mapped_column(String(64), unique=True)
+    password_hash: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Session(Base):
+    __tablename__ = "sessions"
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    thread_id: Mapped[str] = mapped_column(String(64), unique=True)
+    title: Mapped[str] = mapped_column(String(200))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (Index("ix_sessions_owner_created", "user_id", "created_at", "id",
+                            postgresql_where=text("deleted_at IS NULL")),)
+
+
+class Message(Base):
+    __tablename__ = "messages"
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer(), "sqlite"), Identity(), primary_key=True)
+    session_id: Mapped[UUID] = mapped_column(ForeignKey("sessions.id", ondelete="RESTRICT"))
+    role: Mapped[str] = mapped_column(String(16))
+    content: Mapped[str] = mapped_column(Text)
+    request_id: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(16))
+    details: Mapped[dict] = mapped_column("metadata", JSON().with_variant(JSONB(), "postgresql"), server_default=text("'{}'"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    __table_args__ = (
+        UniqueConstraint("session_id", "request_id", "role", name="uq_message_request_role"),
+        CheckConstraint("role IN ('user', 'assistant')", name="ck_message_role"),
+        CheckConstraint("status IN ('pending', 'completed', 'failed')", name="ck_message_status"),
+        CheckConstraint("role = 'user' OR status = 'completed'", name="ck_assistant_completed"),
+        Index("ix_messages_session_id", "session_id", "id"),
+        Index("uq_messages_pending_session", "session_id", unique=True,
+              postgresql_where=text("role = 'user' AND status = 'pending'"),
+              sqlite_where=text("role = 'user' AND status = 'pending'")),
+    )

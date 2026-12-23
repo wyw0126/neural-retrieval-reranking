@@ -62,6 +62,13 @@ class Settings(BaseSettings):
     agent_memory_turns: int = Field(default=4, ge=1, le=20)
     agent_memory_budget_bytes: int = Field(default=6000, ge=256, le=100000)
 
+    # Optional multi-user business API; independent from the old Agent API key.
+    business_enabled: bool = False
+    business_database_url: SecretStr = SecretStr("")
+    business_jwt_secret: SecretStr = SecretStr("")
+    business_token_minutes: int = Field(default=30, ge=1, le=1440)
+    business_pool_size: int = Field(default=5, ge=1, le=50)
+
     rag_enabled: bool = False
     rag_max_concurrent_requests: int = Field(default=4, ge=1, le=100)
     rag_request_timeout: float = Field(default=120.0, gt=0, le=900)
@@ -102,6 +109,16 @@ class Settings(BaseSettings):
             raise ValueError("rerank_top_k must not exceed retrieve_top_k")
         if self.rag_min_document_budget > self.rag_document_budget:
             raise ValueError("rag_min_document_budget must not exceed rag_document_budget")
+        if self.business_enabled:
+            if not self.agent_enabled or self.agent_memory_backend != "postgres":
+                raise ValueError("Business API requires Agent with PostgreSQL checkpoints")
+            if not self.business_database_url.get_secret_value():
+                raise ValueError("BUSINESS_DATABASE_URL is required")
+            secret = self.business_jwt_secret.get_secret_value()
+            if len(secret.encode("utf-8")) < 32 or secret == self.agent_api_key.get_secret_value():
+                raise ValueError("BUSINESS_JWT_SECRET must be separate and at least 32 bytes")
+            if self.agent_iterative_enabled and not self.agent_grader_enabled:
+                raise ValueError("Business iterative retrieval requires grading")
         return self
 
     def validate_resources(self, *, require_document_store: bool = True) -> None:
