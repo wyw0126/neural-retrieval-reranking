@@ -4,6 +4,7 @@ import logging
 from collections.abc import Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from time import perf_counter
+from importlib.util import find_spec
 
 from fastapi import FastAPI
 from app.api.dependencies import EngineDep
@@ -35,10 +36,12 @@ def create_app(
     """Create an independent ASGI application; initialize on lifespan startup."""
     factory = engine_factory if engine_factory is not None else build_engine
     make_llm = llm_factory if llm_factory is not None else LLMClient
+    business_available = all(find_spec(name) is not None for name in ("sqlalchemy", "argon2", "jwt", "psycopg"))
 
     @asynccontextmanager
     async def lifespan(application: FastAPI):
         application.state.ready = False
+        application.state.business_db = None
         application.state.engine = None
         application.state.rag_engine = None
         application.state.rag_slots = None
@@ -48,6 +51,8 @@ def create_app(
         application.state.agent_tasks = set()
         config = settings if settings is not None else load_settings()
         application.state.settings = config
+        if config.business_enabled and not business_available:
+            raise RuntimeError("Install requirements-conversation.txt to enable the business API")
         logger.setLevel(config.log_level)
         logging.getLogger("app.api").setLevel(config.log_level)
         started = perf_counter()
@@ -68,6 +73,10 @@ def create_app(
                     saver = await resources.enter_async_context(open_checkpointer(config))
                     application.state.conversation = ConversationEngine(config, AgentEngine(config, engine, llm), llm, saver)
                     application.state.agent_slots = asyncio.Semaphore(config.agent_max_concurrent_requests)
+                if config.business_enabled:
+                    from app.conversation.database import open_database
+                    application.state.business_db = await resources.enter_async_context(open_database(config))
+                    application.state.business_auth_slots = asyncio.Semaphore(4)
                 application.state.engine = engine
                 application.state.ready = True
                 logger.info("Retrieval engine ready in %.3f seconds", perf_counter() - started)
@@ -78,6 +87,7 @@ def create_app(
                     await asyncio.gather(*tuple(application.state.rag_tasks), return_exceptions=True)
                 if application.state.agent_tasks:
                     await asyncio.gather(*tuple(application.state.agent_tasks), return_exceptions=True)
+                application.state.business_db = None
                 application.state.conversation = None
                 application.state.agent_slots = None
                 application.state.rag_engine = None
@@ -113,6 +123,10 @@ def create_app(
     application.include_router(router, responses={422: {"model": ErrorResponse}})
     application.include_router(rag_router)
     application.include_router(agent_router)
+    # Keep the original retrieval-only installation usable without business dependencies.
+    if business_available:
+        from app.conversation.api import router as conversation_router
+        application.include_router(conversation_router)
     return application
 
 
