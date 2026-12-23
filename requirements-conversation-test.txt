@@ -1,0 +1,3 @@
+-r requirements-service.txt
+-r requirements-conversation.txt
+aiosqlite>=0.20,<1
