@@ -119,3 +119,24 @@ python scripts/serving/benchmark_agent.py --dataset "$DATA" --output results/m7/
 区别于意外 5xx；504/传输超时后停止后续组，先排查并等待后台任务完成。
 可使用现有 benchmark_http.py 做不消耗 LLM 的检索压测。
 所有运行输出含查询与证据，保存在本地，不提交 Git。
+
+## 4. 加权 RRF 回放（探索性调参）
+
+复用完整的 `hybrid_paired` 排名缓存，核对原数据 SHA256、case IDs、完成标记、
+候选数量与原等权融合结果。不会再次执行 BM25 或 Dense 检索，不调用 LLM。
+公式：Dense 权重 alpha，BM25 权重 1-alpha；固定 RRF 常数60、候选100。
+alpha=1 为 Dense 基线，alpha=0 为 BM25 基线，alpha=0.5 与原等权融合排名一致。
+每组统计 Recall、MRR、NDCG、相对于 Dense 的新增与丢失标注证据数量。
+
+```bash
+DATA=data/processed/msmarco/agent_eval_m7_80.jsonl
+python scripts/evaluation/replay_weighted_rrf.py --run results/m7/hybrid_paired --dataset "$DATA" --output results/m7/weighted_rrf
+# 根据第一轮结果选择少量权重（下面0.85、0.95仅为示例），保留两组基线，
+# 用同一线上 Cross-Encoder 重排每组不超过100个候选：
+python scripts/evaluation/replay_weighted_rrf.py --run results/m7/hybrid_paired --dataset "$DATA" --output results/m7/weighted_rrf_ce --weights 0.5 0.85 0.95 1 --rerank
+```
+
+加权回放只评价候选固定时的排序效果；降低 BM25 权重不会减少原 BM25 查询耗时。
+精排模式不调用 LLM，核对服务模型/文档库元数据与原缓存的一致性。
+精排耗时仅包含文档读取和精排 HTTP 阶段。70条原数据用于探索参数，
+正式结论需要固定权重、在未参与选择的独立查询上复验。
