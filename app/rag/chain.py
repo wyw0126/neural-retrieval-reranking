@@ -86,7 +86,7 @@ class RAGEngine:
         )
         retrieval_ms = (perf_counter()-t)*1000
         t = perf_counter()
-        context = await asyncio.to_thread(self.context_builder.build, search.results)
+        context = await asyncio.to_thread(self.context_builder.build, search.results, query=query)
         context_ms = (perf_counter()-t)*1000
 
         prompt_bytes = 0

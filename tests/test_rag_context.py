@@ -113,3 +113,16 @@ def test_accounting():
 def test_invalid_budget_settings():
     with pytest.raises(ValueError):
         settings(rag_document_budget=64,rag_min_document_budget=100)
+
+
+def test_query_window_keeps_exact_relevant_suffix():
+    text = ("Unrelated historical introduction. " * 12) + "Jamaica official language is English."
+    q = "What is the official language of Jamaica?"
+    options = dict(rag_document_budget=90, rag_min_document_budget=12, rag_context_budget=180)
+    old = ContextBuilder(settings(**options)).build([hit(1,text)], query=q)
+    new = ContextBuilder(settings(rag_context_strategy="query_window", **options)).build([hit(1,text)], query=q)
+    assert "English" not in old.evidence[0].text
+    assert "English" in new.evidence[0].text
+    assert new.evidence[0].text in text
+    assert new.evidence[0].truncated
+    assert new.estimated_tokens <= 180

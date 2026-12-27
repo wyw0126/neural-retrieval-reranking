@@ -60,6 +60,59 @@ class ContextResult:
     dropped_items: tuple[dict, ...] = ()
 
 
+def query_terms(text: str) -> set[str]:
+    stop = {"a", "an", "the", "of", "to", "in", "is", "are", "was", "were",
+            "and", "or", "what", "how", "why", "when", "where", "which", "does", "do"}
+    return set(re.findall(r"[^\W_]+", normalize(text))) - stop
+
+
+def best_window(text: str, query: str, fits: Callable[[str], bool], count: Callable[[str], int], minimum: int) -> str:
+    """Select an exact contiguous excerpt, using bounded lexical windows.
+
+    Keep the original prefix on ties. No fabricated summaries or gold labels.
+    """
+    def longest(start):
+        lo, hi = start, len(text)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if fits(text[start:mid]):
+                lo = mid
+            else:
+                hi = mid - 1
+        return text[start:lo].rstrip()
+
+    best = longest(0)
+    terms = query_terms(query)
+    if not terms:
+        return best
+    def score(value):
+        return len(terms & query_terms(value))
+    best_key = (score(best), count(best))
+    # Use sentence starts and starts slightly before matched words, so
+    # definitions near the end are not lost by prefix-only truncation.
+    starts = {m.end() for m in re.finditer(r"[.!?]\s+|\n+", text)}
+    for match in re.finditer(r"[^\W_]+", text):
+        if normalize(match.group()) in terms:
+            starts.add(match.start())
+            pos = max(0, match.start() - 48)
+            if pos:
+                boundary = text.find(" ", pos, match.start())
+                pos = boundary + 1 if boundary >= 0 else match.start()
+            starts.add(pos)
+    starts = sorted(starts - {0})
+    # Evenly sample at most 32 starts, including the end of long passages.
+    if len(starts) > 32:
+        starts = [starts[i*(len(starts)-1)//31] for i in range(32)]
+    for start in starts:
+        candidate = longest(start)
+        if count(candidate) < minimum or not fits(candidate):
+            continue
+        key = (score(candidate), count(candidate))
+        if key > best_key:
+            best, best_key = candidate, key
+    return best
+
+
 def render(evidence: Iterable[Evidence]) -> str:
     return json.dumps([e.prompt_item() for e in evidence], ensure_ascii=False, separators=(",", ":"))
 
@@ -70,7 +123,7 @@ class ContextBuilder:
         self.count_tokens = count_tokens or estimate_tokens
         self.count_method = "utf8_byte_proxy" if count_tokens is None else "custom"
 
-    def build(self, hits: Iterable[Hit]) -> ContextResult:
+    def build(self, hits: Iterable[Hit], *, query: str = "") -> ContextResult:
         hits = list(hits)
         budget = self.settings.rag_context_budget
         per_doc = self.settings.rag_document_budget
@@ -125,6 +178,9 @@ class ContextBuilder:
                     else:
                         hi = mid-1
                 prefix = text[:lo].rstrip()
+                if self.settings.rag_context_strategy == "query_window" and query:
+                    prefix = best_window(text, query, fits, self.count_tokens,
+                                         self.settings.rag_min_document_budget)
                 if (not prefix or self.count_tokens(prefix) < self.settings.rag_min_document_budget
                         or not fits(prefix)):
                     dropped["budget"] += 1

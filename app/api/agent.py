@@ -169,7 +169,10 @@ async def bounded(request,operation):
 async def health(request: Request,key: Auth):
     s=request.app.state.settings
     return {"status":"ok","ready":True,"memory_backend":s.agent_memory_backend,
-            "semantic_validation":s.rag_semantic_validation,"evaluation_trace":s.agent_evaluation_trace}
+            "semantic_validation":s.rag_semantic_validation,"evaluation_trace":s.agent_evaluation_trace,
+            "llm_model":s.llm_model,"llm_temperature":s.llm_temperature,"llm_max_tokens":s.llm_max_tokens,
+            "context_strategy":s.rag_context_strategy,"context_budget":s.rag_context_budget,
+            "document_budget":s.rag_document_budget,"max_evidence":s.rag_max_evidence}
 
 
 ERRORS={code:{"model":ErrorResponse} for code in (401,422,429,502,503,504)}

@@ -104,7 +104,7 @@ class AgentNodes:
 
     async def context(self,state: AgentState):
         t=perf_counter()
-        context=await asyncio.to_thread(self.context_builder.build,state["fused_hits"])
+        context=await asyncio.to_thread(self.context_builder.build,state["fused_hits"],query=state["query"])
         rounds=[]
         if self.settings.agent_evaluation_trace:
             rounds.append({"round":state["retry_count"],"run_count":len(state["search_runs"]),

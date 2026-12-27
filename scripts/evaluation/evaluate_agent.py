@@ -113,7 +113,7 @@ def run(client,cases,sha,out,groups,k,n,repeat,seed,judge,experiment_label):
     out.mkdir(parents=True,exist_ok=False)
     manifest=dict(run_id=run_id,dataset_sha256=sha,case_ids=[c.case_id for c in cases],
         groups={g:GROUPS[g] for g in groups},retrieve_top_k=k,top_k=n,repeat=repeat,seed=seed,
-        judge=judge,evaluation_trace=h.get("evaluation_trace",False),memory_backend=h["memory_backend"],models=models.json(),experiment_label=experiment_label,
+        judge=judge,agent_health=h,evaluation_trace=h.get("evaluation_trace",False),memory_backend=h["memory_backend"],models=models.json(),experiment_label=experiment_label,
         client_git_commit=subprocess.run(["git","rev-parse","HEAD"],cwd=ROOT,capture_output=True,text=True,check=False).stdout.strip(),
         started_utc=datetime.now(timezone.utc).isoformat(),expected_requests=len(cases)*len(groups)*repeat)
     (out/"manifest.json").write_text(json.dumps(manifest,indent=2),encoding="utf-8")

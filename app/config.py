@@ -75,6 +75,7 @@ class Settings(BaseSettings):
     rag_semantic_validation: bool = False
     rag_prompt_budget_bytes: int = Field(default=16000, ge=1024, le=1000000)
     rag_prompt_retry_reserve_bytes: int = Field(default=2048, ge=0, le=100000)
+    rag_context_strategy: Literal["prefix", "query_window"] = "prefix"
     rag_context_budget: int = Field(default=6000, ge=64, le=100000)
     rag_document_budget: int = Field(default=1200, ge=16, le=100000)
     rag_min_document_budget: int = Field(default=64, ge=1)
