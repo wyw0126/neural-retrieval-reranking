@@ -25,12 +25,12 @@ async def open_database(settings):
         async with engine.connect() as conn:
             # Fail on missing migrations, never create or change production tables here.
             revision = await conn.scalar(text("SELECT version_num FROM conversation_alembic_version"))
-            valid_revisions = {"0004_session_knowledge"}
+            valid_revisions = {"0005_knowledge_jobs"}
             if revision not in valid_revisions:
                 raise RuntimeError("Run conversation database migrations before startup")
             tables = ("users", "sessions", "messages")
             if settings.knowledge_enabled:
-                tables += ("knowledge_bases", "knowledge_documents", "knowledge_chunks")
+                tables += ("knowledge_bases", "knowledge_documents", "knowledge_chunks", "knowledge_index_jobs")
             for table in tables:
                 await conn.execute(text(f"SELECT 1 FROM {table} LIMIT 0"))
         yield async_sessionmaker(engine, expire_on_commit=False)

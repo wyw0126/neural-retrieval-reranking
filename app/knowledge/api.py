@@ -11,12 +11,12 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.orm import defer
 
 from app.conversation.api import Owner, Limit, factory
-from app.conversation.models import User, KnowledgeBase, KnowledgeDocument, KnowledgeChunk
+from app.conversation.models import User, KnowledgeBase, KnowledgeDocument, KnowledgeChunk, KnowledgeIndexJob
 from app.conversation.service import now, owned_knowledge
 from app.schemas import SearchRequest
 from app.knowledge.chunking import MAX_UPLOAD_BYTES, chunk_text, parse_text
 from app.knowledge.schemas import (BaseInput, BasePatch, BaseResponse, BasePage, DocumentResponse,
-                                    DocumentPage, ChunkResponse, ChunkPage, KnowledgeHit, KnowledgeSearchResponse)
+                                    DocumentPage, ChunkResponse, ChunkPage, KnowledgeHit, KnowledgeSearchResponse, IndexJobResponse)
 
 router = APIRouter(prefix="/knowledge-bases", tags=["knowledge"])
 MAX_BASES_PER_USER = 50
@@ -112,6 +112,8 @@ async def delete_base(base_id: UUID, request: Request, owner: Owner):
     async with db_factory(request).begin() as db:
         base = await owned(db, owner, base_id, lock=True)
         documents = select(KnowledgeDocument.id).where(KnowledgeDocument.knowledge_base_id == base.id)
+        await db.execute(delete(KnowledgeIndexJob).where(KnowledgeIndexJob.document_id.in_(documents))
+                         .execution_options(synchronize_session=False))
         await db.execute(delete(KnowledgeChunk).where(KnowledgeChunk.document_id.in_(documents))
                          .execution_options(synchronize_session=False))
         await db.execute(delete(KnowledgeDocument).where(KnowledgeDocument.knowledge_base_id == base.id))
@@ -207,6 +209,10 @@ async def upload_document(base_id: UUID, filename: Filename, request: Request,
                     start_offset=c.start, end_offset=c.end, content=c.text) for c in chunks])
         touch(base)
         invalidate_snapshot(request, owner, base_id)
+        if request.app.state.settings.knowledge_async_indexing_enabled:
+            from app.knowledge.jobs import enqueue
+            await enqueue(db, base, doc, vector_engine(request).knowledge_fingerprint,
+                          request.app.state.settings.knowledge_index_max_attempts)
         await db.flush()
         return DocumentResponse.model_validate(doc)
 
@@ -257,6 +263,7 @@ async def list_chunks(base_id: UUID, document_id: UUID, request: Request, owner:
 async def delete_document(base_id: UUID, document_id: UUID, request: Request, owner: Owner):
     async with db_factory(request).begin() as db:
         base, doc = await owned_document(db, owner, base_id, document_id, lock=True)
+        await db.execute(delete(KnowledgeIndexJob).where(KnowledgeIndexJob.document_id == doc.id))
         await db.execute(delete(KnowledgeChunk).where(KnowledgeChunk.document_id == doc.id))
         await db.delete(doc)
         touch(base)
@@ -293,67 +300,68 @@ def vector_engine(request):
 
 
 @router.post("/{base_id}/documents/{document_id}/index", response_model=DocumentResponse)
-async def index_document(base_id: UUID, document_id: UUID, request: Request, owner: Owner):
-    """Explicit, retryable synchronous indexing; publish all vectors in one transaction."""
-    from app.knowledge.vectors import checked_matrix, MAX_READY_CHUNKS
+async def index_document(base_id: UUID, document_id: UUID, request: Request,
+                         response: Response, owner: Owner):
+    """Sync by default; opt-in background mode queues or retries a durable job."""
+    from app.knowledge.indexing import encode_document, publish_embeddings, IndexCapacityError
+    from app.knowledge.jobs import enqueue, get_job, ACTIVE
 
     factory_ = db_factory(request)
+    settings = request.app.state.settings
+    if settings.knowledge_async_indexing_enabled:
+        async with factory_.begin() as db:
+            base, doc = await owned_document(db, owner, base_id, document_id, lock=True)
+            fingerprint = vector_engine(request).knowledge_fingerprint
+            job = await enqueue(db, base, doc, fingerprint, settings.knowledge_index_max_attempts)
+            if job is not None:
+                response.status_code = 202
+                invalidate_snapshot(request, owner, base_id)
+            await db.flush()
+            return DocumentResponse.model_validate(doc)
+
     async with factory_() as db:
         _, doc = await owned_document(db, owner, base_id, document_id, include_source=True)
         engine = vector_engine(request)
         fingerprint = engine.knowledge_fingerprint
+        job = await get_job(db, document_id)
+        if job is not None and job.status in ACTIVE:
+            raise HTTPException(409, "Background index job pending; enable indexing worker")
         if doc.status == "ready" and doc.indexed_model == fingerprint:
             return DocumentResponse.model_validate(doc)
         source = doc.source_text
         content_hash = doc.content_hash
-    # No database connection is retained while encoding.
-    dim = request.app.state.settings.embedding_dim
-    def encode():
-        chunks, values = engine.encode_knowledge_document(source)
-        vectors = checked_matrix(values, len(chunks), dim)
-        if not chunks or len(chunks) > MAX_READY_CHUNKS:
-            raise ValueError("Invalid document chunk count")
-        if any(c.ordinal != i or not 0 <= c.start < c.end <= len(source)
-               or c.text != source[c.start:c.end] for i, c in enumerate(chunks)):
-            raise ValueError("Invalid document offsets")
-        return [(c, vector.tobytes()) for c, vector in zip(chunks, vectors)]
     try:
-        encoded = await compute(request, encode)
+        encoded = await compute(request, encode_document, engine, source, settings.embedding_dim)
     except ValueError:
         raise HTTPException(422, "Document cannot be encoded within model limits") from None
 
     async with factory_.begin() as db:
         base, doc = await owned_document(db, owner, base_id, document_id, lock=True)
-        if doc.content_hash != content_hash:
-            raise HTTPException(409, "Document changed; retry indexing")
+        job = await get_job(db, document_id, lock=True)
+        if job is not None and job.status in ACTIVE:
+            raise HTTPException(409, "Background index job pending")
+        if doc.content_hash != content_hash or engine.knowledge_fingerprint != fingerprint:
+            raise HTTPException(409, "Document or model changed; retry indexing")
         if doc.status == "ready" and doc.indexed_model == fingerprint:
             return DocumentResponse.model_validate(doc)
-        other_count = await db.scalar(select(func.coalesce(func.sum(KnowledgeDocument.chunk_count), 0))
-            .where(KnowledgeDocument.knowledge_base_id == base_id,
-                   KnowledgeDocument.status == "ready", KnowledgeDocument.id != document_id))
-        if other_count + len(encoded) > MAX_READY_CHUNKS:
-            raise HTTPException(409, "Knowledge base indexed chunk quota exceeded")
-        # Keep chunk IDs when token-aware splitting gives the same spans.
-        old = list((await db.scalars(select(KnowledgeChunk).options(
-            defer(KnowledgeChunk.embedding, raiseload=True)).where(
-            KnowledgeChunk.document_id == document_id).order_by(KnowledgeChunk.ordinal))).all())
-        if len(old) == len(encoded) and all(
-                (r.start_offset, r.end_offset, r.content) == (c.start, c.end, c.text)
-                for r, (c, _) in zip(old, encoded)):
-            for r, (_, blob) in zip(old, encoded):
-                r.embedding = blob
-        else:
-            await db.execute(delete(KnowledgeChunk).where(KnowledgeChunk.document_id == document_id))
-            db.add_all([KnowledgeChunk(document_id=document_id, ordinal=c.ordinal,
-                        start_offset=c.start, end_offset=c.end, content=c.text, embedding=blob)
-                        for c, blob in encoded])
-        doc.chunk_count = len(encoded)
-        doc.indexed_model = fingerprint
-        doc.status = "ready"
-        touch(base)
+        try:
+            await publish_embeddings(db, base, doc, encoded, fingerprint)
+        except IndexCapacityError:
+            raise HTTPException(409, "Knowledge base indexed chunk quota exceeded") from None
         invalidate_snapshot(request, owner, base_id)
         await db.flush()
         return DocumentResponse.model_validate(doc)
+
+
+@router.get("/{base_id}/documents/{document_id}/index-job", response_model=IndexJobResponse)
+async def get_index_job(base_id: UUID, document_id: UUID, request: Request, owner: Owner):
+    from app.knowledge.jobs import get_job
+    async with db_factory(request)() as db:
+        await owned_document(db, owner, base_id, document_id)
+        job = await get_job(db, document_id)
+        if job is None:
+            raise HTTPException(404, "Index job not found")
+        return IndexJobResponse.model_validate(job)
 
 
 @router.post("/{base_id}/search", response_model=KnowledgeSearchResponse)

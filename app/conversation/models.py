@@ -106,3 +106,30 @@ class KnowledgeChunk(Base):
         CheckConstraint("ordinal >= 0 AND start_offset >= 0 AND end_offset > start_offset",
                         name="ck_kchunk_offsets"),
     )
+
+
+class KnowledgeIndexJob(Base):
+    """One durable, restartable indexing job per document (latest execution)."""
+    __tablename__ = "knowledge_index_jobs"
+    document_id: Mapped[UUID] = mapped_column(
+        ForeignKey("knowledge_documents.id", ondelete="CASCADE"), primary_key=True)
+    status: Mapped[str] = mapped_column(String(16))
+    fingerprint: Mapped[str] = mapped_column(String(128))
+    attempts: Mapped[int] = mapped_column(Integer)
+    max_attempts: Mapped[int] = mapped_column(Integer)
+    available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    lease_token: Mapped[UUID | None] = mapped_column(Uuid)
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error_code: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        CheckConstraint("status IN ('queued', 'running', 'succeeded', 'failed')", name="ck_kjob_status"),
+        CheckConstraint("attempts >= 0 AND attempts <= max_attempts AND max_attempts >= 1",
+                        name="ck_kjob_attempts"),
+        CheckConstraint("(status = 'running' AND lease_token IS NOT NULL AND lease_until IS NOT NULL) OR "
+                        "(status <> 'running' AND lease_token IS NULL AND lease_until IS NULL)",
+                        name="ck_kjob_lease"),
+        Index("ix_kjob_available", "status", "available_at", "document_id"),
+        Index("ix_kjob_lease", "status", "lease_until"),
+    )

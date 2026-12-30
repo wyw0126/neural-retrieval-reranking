@@ -91,3 +91,14 @@ class KnowledgeSearchResponse(ResponseModel):
     search_backend: Literal["exact", "faiss"] = "exact"
     cache_status: Literal["disabled", "hit", "miss", "bypass"] = "disabled"
     timings_ms: dict[str, float] = Field(default_factory=dict)
+
+
+class IndexJobResponse(ResponseModel):
+    document_id: UUID
+    status: Literal["queued", "running", "succeeded", "failed"]
+    attempts: int
+    max_attempts: int
+    error_code: str | None
+    available_at: UtcDateTime
+    created_at: UtcDateTime
+    updated_at: UtcDateTime

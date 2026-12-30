@@ -1,7 +1,7 @@
 # M8.2c — Private knowledge Agent sessions
 
 Migration 0004_session_knowledge adds nullable sessions.knowledge_base_id. Existing
-sessions stay public. All business API deployments now require migration head
+sessions stay public. All business API deployments now require current migration head (0005_knowledge_jobs)
 even with KNOWLEDGE_ENABLED=false so existing private bindings cannot be ignored.
 Original retrieval/legacy Agent (business disabled) do not use this schema.
 No extra model or checkpoint instance is loaded.

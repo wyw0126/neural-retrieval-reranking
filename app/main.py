@@ -51,6 +51,7 @@ def create_app(
         application.state.agent_tasks = set()
         application.state.knowledge_tasks = set()
         application.state.knowledge_cache = None
+        worker = worker_task = None
         config = settings if settings is not None else load_settings()
         application.state.settings = config
         if config.business_enabled and not business_available:
@@ -90,10 +91,22 @@ def create_app(
                                 config.knowledge_cache_max_entries, config.knowledge_cache_max_bytes)
                 application.state.engine = engine
                 application.state.ready = True
+                if config.knowledge_async_indexing_enabled:
+                    if not all(hasattr(engine, name) for name in ("knowledge_fingerprint", "encode_knowledge_document")):
+                        raise RuntimeError("Knowledge encoder unavailable")
+                    from app.knowledge.worker import IndexWorker
+                    worker = IndexWorker(application.state.business_db, engine, config,
+                                         application.state.knowledge_compute_slots,
+                                         application.state.knowledge_cache)
+                    worker_task = asyncio.create_task(worker.run())
                 logger.info("Retrieval engine ready in %.3f seconds", perf_counter() - started)
                 yield
             finally:
                 application.state.ready = False
+                if worker is not None:
+                    worker.stop.set()
+                if worker_task is not None:
+                    await worker_task
                 if application.state.rag_tasks:
                     await asyncio.gather(*tuple(application.state.rag_tasks), return_exceptions=True)
                 if application.state.agent_tasks:

@@ -69,6 +69,11 @@ class Settings(BaseSettings):
     business_token_minutes: int = Field(default=30, ge=1, le=1440)
     business_pool_size: int = Field(default=5, ge=1, le=50)
     knowledge_enabled: bool = False
+    knowledge_async_indexing_enabled: bool = False
+    knowledge_index_poll_seconds: float = Field(default=1.0, ge=0.05, le=60)
+    knowledge_index_lease_seconds: float = Field(default=120.0, ge=3, le=3600)
+    knowledge_index_max_attempts: int = Field(default=3, ge=1, le=5)
+    knowledge_index_retry_base_seconds: float = Field(default=1.0, ge=0.05, le=30)
     knowledge_search_backend: Literal["exact", "faiss"] = "exact"
     knowledge_cache_max_entries: int = Field(default=8, ge=1, le=128)
     knowledge_cache_max_bytes: int = Field(default=64 * 1024 * 1024, ge=1024, le=1024 * 1024 * 1024)
@@ -114,6 +119,8 @@ class Settings(BaseSettings):
             raise ValueError("rerank_top_k must not exceed retrieve_top_k")
         if self.rag_min_document_budget > self.rag_document_budget:
             raise ValueError("rag_min_document_budget must not exceed rag_document_budget")
+        if self.knowledge_async_indexing_enabled and not self.knowledge_enabled:
+            raise ValueError("Async indexing requires Knowledge API")
         if self.knowledge_enabled and not self.business_enabled:
             raise ValueError("Knowledge API requires the business API")
         if self.business_enabled:
