@@ -1,15 +1,26 @@
 """Private knowledge resource response contracts (never return source text implicitly)."""
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import StringConstraints
+from pydantic import AfterValidator, StringConstraints
 
 from app.schemas import RequestModel, ResponseModel
 
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 Description = Annotated[str, StringConstraints(max_length=2000)]
+
+
+def as_utc(value: datetime) -> datetime:
+    # Knowledge timestamps are written in UTC. SQLite drops timezone metadata
+    # on read-back; PostgreSQL may return an aware value in another timezone.
+    if value.tzinfo is None or value.utcoffset() is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+UtcDateTime = Annotated[datetime, AfterValidator(as_utc)]
 
 
 class BaseInput(RequestModel):
@@ -27,8 +38,8 @@ class BaseResponse(ResponseModel):
     name: str
     description: str
     content_version: int
-    created_at: datetime
-    updated_at: datetime
+    created_at: UtcDateTime
+    updated_at: UtcDateTime
 
 
 class BasePage(ResponseModel):
@@ -44,7 +55,7 @@ class DocumentResponse(ResponseModel):
     source_bytes: int
     chunk_count: int
     status: Literal["parsed", "indexing", "ready", "failed"]
-    created_at: datetime
+    created_at: UtcDateTime
 
 
 class DocumentPage(ResponseModel):
