@@ -69,6 +69,9 @@ class Settings(BaseSettings):
     business_token_minutes: int = Field(default=30, ge=1, le=1440)
     business_pool_size: int = Field(default=5, ge=1, le=50)
     knowledge_enabled: bool = False
+    knowledge_search_backend: Literal["exact", "faiss"] = "exact"
+    knowledge_cache_max_entries: int = Field(default=8, ge=1, le=128)
+    knowledge_cache_max_bytes: int = Field(default=64 * 1024 * 1024, ge=1024, le=1024 * 1024 * 1024)
 
     rag_enabled: bool = False
     rag_max_concurrent_requests: int = Field(default=4, ge=1, le=100)

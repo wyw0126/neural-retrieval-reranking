@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import AfterValidator, StringConstraints
+from pydantic import AfterValidator, Field, StringConstraints
 
 from app.schemas import RequestModel, ResponseModel, SearchHitResponse
 
@@ -88,3 +88,6 @@ class KnowledgeSearchResponse(ResponseModel):
     content_version: int
     candidate_count: int
     results: list[KnowledgeHit]
+    search_backend: Literal["exact", "faiss"] = "exact"
+    cache_status: Literal["disabled", "hit", "miss", "bypass"] = "disabled"
+    timings_ms: dict[str, float] = Field(default_factory=dict)

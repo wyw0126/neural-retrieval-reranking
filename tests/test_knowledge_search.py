@@ -35,9 +35,12 @@ def install_encoder(engine, fingerprint="test-model-v1"):
     return engine
 
 
-def test_private_index_search_restart_delete_and_model_change(sqlite_app):
+@pytest.mark.parametrize("backend", ["exact", "faiss"])
+def test_private_index_search_restart_delete_and_model_change(sqlite_app, backend):
+    if backend == "faiss":
+        pytest.importorskip("faiss")
     from fastapi.testclient import TestClient
-    app, engine = sqlite_app(knowledge_enabled=True)
+    app, engine = sqlite_app(knowledge_enabled=True, knowledge_search_backend=backend)
     install_encoder(engine)
     with TestClient(app) as c:
         register(c)
@@ -64,6 +67,8 @@ def test_private_index_search_restart_delete_and_model_change(sqlite_app):
         assert c.post(f"{BASE}/{foreign}/documents/{hidden['id']}/index", headers=b).status_code == 200
         result = c.post(endpoint, headers=a, json=body)
         assert result.status_code == 200, result.text
+        assert result.json()["search_backend"] == backend
+        assert result.json()["cache_status"] == ("miss" if backend == "faiss" else "disabled")
         hits = result.json()["results"]
         assert [h["document_id"] for h in hits] == [doc["id"], other["id"]]
         assert hits[0]["text"] == "apple fact" and hits[0]["start_offset"] == 0
@@ -71,11 +76,14 @@ def test_private_index_search_restart_delete_and_model_change(sqlite_app):
         result = c.post(endpoint, headers=a, json={**body, "use_reranker":True})
         assert result.status_code == 200, result.text
         assert result.json()["results"][0]["document_id"] == other["id"]
+        assert result.json()["cache_status"] == ("hit" if backend == "faiss" else "disabled")
         assert not engine.calls  # public search untouched
-    app2, engine2 = sqlite_app(knowledge_enabled=True)
+    app2, engine2 = sqlite_app(knowledge_enabled=True, knowledge_search_backend=backend)
     install_encoder(engine2)
     with TestClient(app2) as c:
-        assert c.post(endpoint, headers=a, json=body).json()["results"][0]["document_id"] == doc["id"]
+        rebuilt = c.post(endpoint, headers=a, json=body).json()
+        assert rebuilt["results"][0]["document_id"] == doc["id"]
+        assert rebuilt["cache_status"] == ("miss" if backend == "faiss" else "disabled")
         engine2.knowledge_fingerprint = "test-model-v2"
         assert c.post(endpoint, headers=a, json=body).status_code == 409
         assert c.post(path, headers=a).status_code == 200
@@ -90,7 +98,10 @@ def test_private_index_search_restart_delete_and_model_change(sqlite_app):
 
 @pytest.mark.skipif(not os.getenv("TEST_BUSINESS_DATABASE_URL"),
                                 reason="requires explicitly provisioned disposable PostgreSQL database")
-def test_private_index_postgres_restart(monkeypatch):
+@pytest.mark.parametrize("backend", ["exact", "faiss"])
+def test_private_index_postgres_restart(monkeypatch, backend):
+    if backend == "faiss":
+        pytest.importorskip("faiss")
     from uuid import uuid4
     from alembic import command
     from alembic.config import Config
@@ -105,7 +116,7 @@ def test_private_index_postgres_restart(monkeypatch):
     monkeypatch.setenv("KNOWLEDGE_ENABLED", "false")
     command.upgrade(Config("alembic.ini"), "head")
     command.check(Config("alembic.ini"))
-    settings = config(knowledge_enabled=True, business_database_url=url,
+    settings = config(knowledge_enabled=True, knowledge_search_backend=backend, business_database_url=url,
                       agent_postgres_dsn=url.replace("postgresql+psycopg://", "postgresql://"))
 
     def make():
@@ -124,7 +135,58 @@ def test_private_index_postgres_restart(monkeypatch):
         result = c.post(base+"/search", headers=a, json={"query":"apple","use_reranker":False})
         assert result.status_code == 200, result.text
         assert result.json()["results"][0]["text"] == "apple stored"
+        assert result.json()["cache_status"] == ("miss" if backend == "faiss" else "disabled")
         assert c.delete(path, headers=a).status_code == 204
         assert c.post(base+"/search", headers=a, json={"query":"apple","use_reranker":False}).json()["results"] == []
         assert c.delete(base, headers=a).status_code == 204
     command.check(Config("alembic.ini"))
+
+
+def test_faiss_cache_cross_worker_delete_and_inflight_version(sqlite_app):
+    pytest.importorskip("faiss")
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from fastapi.testclient import TestClient
+
+    app, engine = sqlite_app(knowledge_enabled=True, knowledge_search_backend="faiss")
+    app2, engine2 = sqlite_app(knowledge_enabled=True, knowledge_search_backend="faiss")
+    install_encoder(engine)
+    install_encoder(engine2)
+    with TestClient(app) as c, TestClient(app2) as c2:
+        register(c)
+        a = login(c)
+        bid = make_base(c, a)
+        base = f"{BASE}/{bid}"
+        doc = upload(c, a, bid, b"apple initial").json()
+        path = f"{base}/documents/{doc['id']}"
+        assert c.post(path+"/index", headers=a).status_code == 200
+        body = {"query":"apple", "use_reranker":False}
+        endpoint = base+"/search"
+        assert c.post(endpoint, headers=a, json=body).json()["cache_status"] == "miss"
+        assert c.post(endpoint, headers=a, json=body).json()["cache_status"] == "hit"
+        assert c2.delete(path, headers=a).status_code == 204
+        updated = c.post(endpoint, headers=a, json=body).json()
+        assert updated["cache_status"] == "miss" and updated["results"] == []
+
+        doc2 = upload(c2, a, bid, b"apple race").json()
+        path2 = f"{base}/documents/{doc2['id']}"
+        assert c2.post(path2+"/index", headers=a).status_code == 200
+        entered, release = Event(), Event()
+        original = engine.encode_knowledge_query
+
+        def slow(query):
+            entered.set()
+            if not release.wait(10):
+                raise RuntimeError("test barrier timed out")
+            return original(query)
+
+        engine.encode_knowledge_query = slow
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(c.post, endpoint, headers=a, json=body)
+            try:
+                assert entered.wait(10)
+                assert c2.delete(path2, headers=a).status_code == 204
+            finally:
+                release.set()
+            assert future.result(timeout=10).status_code == 409
+        assert c.post(endpoint, headers=a, json=body).json()["results"] == []

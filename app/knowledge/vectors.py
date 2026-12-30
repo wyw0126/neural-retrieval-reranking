@@ -38,20 +38,26 @@ def checked_matrix(values, count, dim):
     return vectors
 
 
-def exact_top_k(rows, query, dim, k):
-    """Cosine similarity for already normalized vectors; stable ID tie-breaking."""
+def stored_matrix(rows, dim):
     if len(rows) > MAX_READY_CHUNKS:
         raise ValueError("Knowledge base exceeds exact-search capacity")
-    q = checked_matrix(np.asarray(query).reshape(1, -1), 1, dim)[0]
-    if not rows:
-        return []
     ordered = sorted(rows, key=lambda row: row[0])
-    if len({r[0] for r in ordered}) != len(ordered):
+    ids = [r[0] for r in ordered]
+    if len(set(ids)) != len(ids):
         raise ValueError("Duplicate chunk ID")
+    if not ordered:
+        return ids, np.empty((0, dim), dtype="<f4")
     if any(blob is None or len(blob) != dim * 4 for _, blob in ordered):
         raise ValueError("Invalid stored vector length")
     matrix = checked_matrix(np.stack([np.frombuffer(blob, dtype="<f4")
                                       for _, blob in ordered]), len(ordered), dim)
+    return ids, matrix
+
+
+def exact_top_k(rows, query, dim, k):
+    """Cosine similarity for already normalized vectors; stable ID tie-breaking."""
+    q = checked_matrix(np.asarray(query).reshape(1, -1), 1, dim)[0]
+    ids, matrix = stored_matrix(rows, dim)
     scores = matrix @ q
     order = np.argsort(-scores, kind="stable")[:k]
-    return [(ordered[i][0], float(scores[i])) for i in order]
+    return [(ids[i], float(scores[i])) for i in order]

@@ -50,6 +50,7 @@ def create_app(
         application.state.agent_slots = None
         application.state.agent_tasks = set()
         application.state.knowledge_tasks = set()
+        application.state.knowledge_cache = None
         config = settings if settings is not None else load_settings()
         application.state.settings = config
         if config.business_enabled and not business_available:
@@ -81,6 +82,12 @@ def create_app(
                     if config.knowledge_enabled:
                         application.state.knowledge_upload_slots = asyncio.Semaphore(4)
                         application.state.knowledge_compute_slots = asyncio.Semaphore(2)
+                        if config.knowledge_search_backend == "faiss":
+                            if find_spec("faiss") is None:
+                                raise RuntimeError("FAISS runtime required for knowledge FAISS backend")
+                            from app.knowledge.index_cache import SnapshotCache
+                            application.state.knowledge_cache = SnapshotCache(
+                                config.knowledge_cache_max_entries, config.knowledge_cache_max_bytes)
                 application.state.engine = engine
                 application.state.ready = True
                 logger.info("Retrieval engine ready in %.3f seconds", perf_counter() - started)
@@ -93,6 +100,7 @@ def create_app(
                     await asyncio.gather(*tuple(application.state.agent_tasks), return_exceptions=True)
                 if application.state.knowledge_tasks:
                     await asyncio.gather(*tuple(application.state.knowledge_tasks), return_exceptions=True)
+                application.state.knowledge_cache = None
                 application.state.business_db = None
                 application.state.conversation = None
                 application.state.agent_slots = None

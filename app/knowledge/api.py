@@ -1,6 +1,7 @@
 """Opt-in JWT-scoped knowledge resources and bounded private retrieval."""
 import asyncio
 from pathlib import PurePath
+from time import perf_counter
 from typing import Annotated
 from uuid import UUID
 
@@ -50,6 +51,12 @@ async def owned_document(db, owner, base_id, document_id, *, lock=False, include
     if doc is None:
         raise HTTPException(404, "Document not found")
     return base, doc
+
+
+def invalidate_snapshot(request, owner, base_id):
+    cache = getattr(request.app.state, "knowledge_cache", None)
+    if cache is not None:
+        cache.invalidate(owner, base_id)
 
 
 def touch(base):
@@ -115,6 +122,7 @@ async def delete_base(base_id: UUID, request: Request, owner: Owner):
                          .execution_options(synchronize_session=False))
         await db.execute(delete(KnowledgeDocument).where(KnowledgeDocument.knowledge_base_id == base.id))
         await db.delete(base)
+        invalidate_snapshot(request, owner, base_id)
     return Response(status_code=204)
 
 
@@ -204,6 +212,7 @@ async def upload_document(base_id: UUID, filename: Filename, request: Request,
         db.add_all([KnowledgeChunk(document_id=doc.id, ordinal=c.ordinal,
                     start_offset=c.start, end_offset=c.end, content=c.text) for c in chunks])
         touch(base)
+        invalidate_snapshot(request, owner, base_id)
         await db.flush()
         return DocumentResponse.model_validate(doc)
 
@@ -257,6 +266,7 @@ async def delete_document(base_id: UUID, document_id: UUID, request: Request, ow
         await db.execute(delete(KnowledgeChunk).where(KnowledgeChunk.document_id == doc.id))
         await db.delete(doc)
         touch(base)
+        invalidate_snapshot(request, owner, base_id)
     return Response(status_code=204)
 
 
@@ -347,54 +357,100 @@ async def index_document(base_id: UUID, document_id: UUID, request: Request, own
         doc.indexed_model = fingerprint
         doc.status = "ready"
         touch(base)
+        invalidate_snapshot(request, owner, base_id)
         await db.flush()
         return DocumentResponse.model_validate(doc)
 
 
 @router.post("/{base_id}/search", response_model=KnowledgeSearchResponse)
 async def search_base(base_id: UUID, body: SearchRequest, request: Request, owner: Owner):
-    """Read an authorized snapshot, then verify its version before returning results."""
+    """Authorize each request; cache only vectors and revalidate before publication."""
     from app.knowledge.vectors import exact_top_k, MAX_READY_CHUNKS
+    from app.knowledge.index_cache import FaissSnapshot, SnapshotKey
     from app.retrieval.document_store import Document
 
+    started = perf_counter()
     factory_ = db_factory(request)
     settings = request.app.state.settings
+    backend = settings.knowledge_search_backend
+    cache = request.app.state.knowledge_cache
     k = body.retrieve_top_k if body.retrieve_top_k is not None else settings.retrieve_top_k
     n = body.rerank_top_k if body.rerank_top_k is not None else min(k, settings.rerank_top_k)
     if n > k:
         raise HTTPException(422, "rerank_top_k must not exceed retrieve_top_k")
+
     async with factory_.begin() as db:
         base = await owned(db, owner, base_id, lock=True)
-        version = base.content_version
         engine = vector_engine(request)
-        fingerprint = engine.knowledge_fingerprint
+        key = SnapshotKey(owner, base_id, base.content_version,
+                          engine.knowledge_fingerprint, settings.embedding_dim)
         stale = await db.scalar(select(KnowledgeDocument.id).where(
             KnowledgeDocument.knowledge_base_id == base_id, KnowledgeDocument.status == "ready",
-            (KnowledgeDocument.indexed_model.is_(None)) | (KnowledgeDocument.indexed_model != fingerprint)
+            (KnowledgeDocument.indexed_model.is_(None)) |
+            (KnowledgeDocument.indexed_model != key.fingerprint)
         ).limit(1))
         if stale is not None:
             raise HTTPException(409, "Model changed; reindex ready documents")
-        rows = list((await db.execute(select(
-            KnowledgeChunk.id, KnowledgeChunk.content, KnowledgeChunk.embedding,
-            KnowledgeChunk.start_offset, KnowledgeChunk.end_offset,
-            KnowledgeDocument.id.label("document_id"), KnowledgeDocument.filename,
-        ).join(KnowledgeDocument, KnowledgeDocument.id == KnowledgeChunk.document_id)
-          .where(KnowledgeDocument.knowledge_base_id == base_id,
-                 KnowledgeDocument.status == "ready", KnowledgeDocument.indexed_model == fingerprint)
-          .order_by(KnowledgeChunk.id).limit(MAX_READY_CHUNKS + 1))).all())
-        if len(rows) > MAX_READY_CHUNKS:
-            raise HTTPException(409, "Knowledge base indexed chunk quota exceeded")
+        snapshot = cache.get(key) if cache is not None else None
+        cache_status = "disabled" if cache is None else ("hit" if snapshot is not None else "miss")
+        rows = []
+        if snapshot is None:
+            rows = list((await db.execute(select(KnowledgeChunk.id, KnowledgeChunk.embedding)
+              .join(KnowledgeDocument, KnowledgeDocument.id == KnowledgeChunk.document_id)
+              .where(KnowledgeDocument.knowledge_base_id == base_id,
+                     KnowledgeDocument.status == "ready",
+                     KnowledgeDocument.indexed_model == key.fingerprint)
+              .order_by(KnowledgeChunk.id).limit(MAX_READY_CHUNKS + 1))).all())
+            if len(rows) > MAX_READY_CHUNKS:
+                raise HTTPException(409, "Knowledge base indexed chunk quota exceeded")
+    read_done = perf_counter()
+
+    def recall():
+        current = snapshot
+        if backend == "faiss" and current is None:
+            current = FaissSnapshot(key, rows)
+        if (current is not None and current.count == 0) or (current is None and not rows):
+            return current, [], 0.0, 0.0
+        encoded_at = perf_counter()
+        query_vector = engine.encode_knowledge_query(body.query)
+        search_at = perf_counter()
+        dense = (current.search(query_vector, k) if current is not None else
+                 exact_top_k(rows, query_vector, key.dim, k))
+        return current, dense, (search_at - encoded_at)*1000, (perf_counter()-search_at)*1000
+
+    def check_version(base):
+        if base.content_version != key.version or engine.knowledge_fingerprint != key.fingerprint:
+            raise HTTPException(409, "Knowledge base changed; retry search")
+
+    try:
+        built, dense, encode_ms, search_ms = await compute(request, recall)
+    except ValueError:
+        raise HTTPException(422, "Knowledge query or stored vectors cannot be processed") from None
+    recall_done = perf_counter()
+    # Re-fetch only selected text and provenance, never store them in the cache.
+    async with factory_.begin() as db:
+        base = await owned(db, owner, base_id, lock=True)
+        check_version(base)
+        ids = [pid for pid, _ in dense]
+        candidates = []
+        if ids:
+            candidates = list((await db.execute(select(
+                KnowledgeChunk.id, KnowledgeChunk.content, KnowledgeChunk.start_offset,
+                KnowledgeChunk.end_offset, KnowledgeDocument.id.label("document_id"),
+                KnowledgeDocument.filename,
+            ).join(KnowledgeDocument, KnowledgeDocument.id == KnowledgeChunk.document_id)
+              .where(KnowledgeDocument.knowledge_base_id == base_id,
+                     KnowledgeDocument.status == "ready",
+                     KnowledgeDocument.indexed_model == key.fingerprint,
+                     KnowledgeChunk.id.in_(ids)))).all())
+        if {r.id for r in candidates} != set(ids):
+            raise HTTPException(409, "Knowledge candidates changed; retry search")
+    lookup_done = perf_counter()
 
     def rank():
-        # Private IDs and text are never sent through the public corpus search path.
-        if not rows:
-            return [], 0
-        query_vector = engine.encode_knowledge_query(body.query)
-        dense = exact_top_k([(r.id, r.embedding) for r in rows], query_vector,
-                            settings.embedding_dim, k)
-        metadata = {r.id: r for r in rows}
+        metadata = {r.id: r for r in candidates}
         scores = {pid: (score, i) for i, (pid, score) in enumerate(dense, 1)}
-        if body.use_reranker:
+        if body.use_reranker and dense:
             ranked = engine.rerank(body.query, [Document(pid, metadata[pid].content)
                                                for pid, _ in dense], n)
             if len(ranked) != min(n, len(dense)) or len({r.passage_id for r in ranked}) != len(ranked):
@@ -416,15 +472,25 @@ async def search_base(base_id: UUID, body: SearchRequest, request: Request, owne
                 retrieval_score=score, rerank_score=rerank_score, retrieval_rank=original,
                 rank=i, document_id=r.document_id, filename=r.filename,
                 start_offset=r.start_offset, end_offset=r.end_offset))
-        return hits, len(dense)
+        return hits
 
     try:
-        hits, candidate_count = await compute(request, rank)
+        hits = await compute(request, rank) if dense else []
     except ValueError:
-        raise HTTPException(422, "Knowledge query or stored vectors cannot be processed") from None
+        raise HTTPException(422, "Knowledge query cannot be reranked") from None
+    rank_done = perf_counter()
     async with factory_.begin() as db:
         base = await owned(db, owner, base_id, lock=True)
-        if base.content_version != version:
-            raise HTTPException(409, "Knowledge base changed; retry search")
-    return KnowledgeSearchResponse(knowledge_base_id=base_id, content_version=version,
-                                   candidate_count=candidate_count, results=hits)
+        check_version(base)
+        if cache is not None and snapshot is None and built is not None:
+            if not cache.publish(built):
+                cache_status = "bypass"
+    ended = perf_counter()
+    return KnowledgeSearchResponse(knowledge_base_id=base_id, content_version=key.version,
+        candidate_count=len(dense), results=hits, search_backend=backend, cache_status=cache_status,
+        timings_ms={"snapshot_read": (read_done-started)*1000,
+                    "recall_stage": (recall_done-read_done)*1000,
+                    "query_encode": encode_ms, "vector_search": search_ms,
+                    "candidate_lookup": (lookup_done-recall_done)*1000,
+                    "rank_stage": (rank_done-lookup_done)*1000,
+                    "finalize": (ended-rank_done)*1000, "total": (ended-started)*1000})

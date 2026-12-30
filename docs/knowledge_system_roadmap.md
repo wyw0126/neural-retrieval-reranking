@@ -37,7 +37,8 @@ M8.2a 代码已接入（验收待服务器）：0003 持久化 float32 向量、
 每库最多 4096 ready chunks，计算槽位 2。同步索引在成功提交前保留原状态，失败可重试，
 无后台任务或持久化 indexing 租约；进程间可能重复计算，但发布时加锁并检查指纹，
 同模型重复索引不重复写入。模型变更时搜索返回 409，逐篇重新索引。
-后续 M8.2b 实现 FAISS 快照及会话绑定，Cross-Encoder 对问文对的 tokenizer 预算
+M8.2b 代码已接入按知识库隔离的 CPU FAISS FlatIP 快照、有界 LRU 和版本校验；默认 exact，
+`KNOWLEDGE_SEARCH_BACKEND=faiss` 启用，完整验收待服务器。会话绑定留在 M8.2c。Cross-Encoder 对问文对的 tokenizer 预算
 仍沿用现有模型截断机制，尚未加入自动 pair-aware 重切片。
 
 
