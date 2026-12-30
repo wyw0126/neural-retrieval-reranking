@@ -1,10 +1,12 @@
 """Short business transactions; never hold a row lock during model inference."""
 from datetime import datetime, timezone
+from dataclasses import dataclass
+from uuid import UUID
 
 from fastapi import HTTPException
 from sqlalchemy import select, tuple_
 
-from app.conversation.models import Message, Session
+from app.conversation.models import KnowledgeBase, Message, Session
 from app.conversation.schemas import MessagePage, MessageResponse, SessionPage, SessionResponse, TurnResponse
 
 
@@ -22,6 +24,23 @@ async def owned(db, user_id, session_id, *, lock=False, include_deleted=False):
     if session is None:
         raise HTTPException(404, "Session not found")
     return session
+
+
+@dataclass(frozen=True)
+class KnowledgeScope:
+    base_id: UUID
+    version: int
+
+
+async def owned_knowledge(db, user_id, base_id, *, lock=False):
+    stmt = select(KnowledgeBase).where(KnowledgeBase.id == base_id,
+                                      KnowledgeBase.user_id == user_id)
+    if lock:
+        stmt = stmt.with_for_update()
+    base = await db.scalar(stmt)
+    if base is None:
+        raise HTTPException(404, "Knowledge base not found")
+    return base
 
 
 async def list_sessions(factory, user_id, limit, cursor):
@@ -57,7 +76,7 @@ async def unresolved(db, session_id, *, include_failed=True):
                          Message.role == "user", Message.status.in_(statuses)).limit(1))
 
 
-async def claim(factory, user_id, session_id, request_id, query):
+async def claim(factory, user_id, session_id, request_id, query, *, knowledge_enabled=False):
     """Return cached pair or commit a pending user message before calling Agent.
 
     The owner row serializes competing claims across connections/processes.
@@ -75,24 +94,38 @@ async def claim(factory, user_id, session_id, request_id, query):
             if assistant is None:
                 raise RuntimeError("Missing completed assistant message")
             return TurnResponse(user=MessageResponse.model_validate(existing),
-                                assistant=MessageResponse.model_validate(assistant)), None
+                                assistant=MessageResponse.model_validate(assistant)), None, None
         if await unresolved(db, session_id) is not None:
             raise HTTPException(409, "Session has an unresolved request; check message history")
+        scope = None
+        if session.knowledge_base_id is not None:
+            if not knowledge_enabled:
+                raise HTTPException(503, "Knowledge API unavailable")
+            base = await owned_knowledge(db, user_id, session.knowledge_base_id, lock=True)
+            scope = KnowledgeScope(base.id, base.content_version)
         user = Message(session_id=session_id, role="user", content=query,
                        request_id=request_id, status="pending", details={})
         db.add(user)
         session.updated_at = now()
         await db.flush()
-        return None, session.thread_id
+        return None, session.thread_id, scope
 
 
-async def finish(factory, user_id, session_id, request_id, result):
+async def finish(factory, user_id, session_id, request_id, result, *, scope=None):
     answer = result["answer"]
     details = {"resolved_question": result["resolved_question"],
                "citations": answer["citations"], "insufficient_evidence": answer["insufficient_evidence"],
                "cited_evidence": result.get("cited_evidence", [])}
     async with factory.begin() as db:
         session = await owned(db, user_id, session_id, lock=True)
+        if session.knowledge_base_id != (scope.base_id if scope else None):
+            raise RuntimeError("Session scope mismatch")
+        if scope is not None:
+            base = await owned_knowledge(db, user_id, scope.base_id, lock=True)
+            if base.content_version != scope.version:
+                raise HTTPException(409, "Knowledge base changed during turn")
+            details.update(knowledge_base_id=str(scope.base_id),
+                           knowledge_content_version=scope.version)
         user = await request_message(db, session_id, request_id)
         if user is None or user.status != "pending":
             raise RuntimeError("Missing pending user message")

@@ -22,9 +22,13 @@ Return an empty queries list if no useful new query can be proposed.
 Return only the structured JSON object."""
 
 
-async def plan_retry(question, gaps, history, llm, budget):
+async def plan_retry(question, gaps, history, llm, budget, *, preserve_language=False):
+    instruction = SYSTEM
+    if preserve_language:
+        instruction = instruction.replace("NEW English search queries",
+            "NEW search queries in the question language unless a translation is explicitly requested")
     messages = [
-        ChatMessage(role="system", content=SYSTEM),
+        ChatMessage(role="system", content=instruction),
         ChatMessage(role="user", content=json.dumps(
             {"question": question, "missing_information": gaps, "previous_queries": history},
             ensure_ascii=False, separators=(",", ":"))),

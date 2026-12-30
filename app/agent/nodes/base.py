@@ -25,8 +25,9 @@ def event(node, started, status="ok"):
 
 
 class AgentNodes:
-    def __init__(self, settings: Settings, retrieval: SearchBackend, llm: GenerationBackend):
+    def __init__(self, settings: Settings, retrieval: SearchBackend, llm: GenerationBackend, *, private_corpus=False):
         self.settings=settings
+        self.private_corpus=private_corpus
         self.retrieval=retrieval
         self.tools=ToolRegistry(settings,retrieval)
         self.llm=llm
@@ -63,7 +64,7 @@ class AgentNodes:
 
     async def rewrite(self,state: AgentState):
         t=perf_counter()
-        queries,result=await rewrite_query(state["query"],self.llm,self.settings.rag_prompt_budget_bytes,strategy=state.get("query_strategy","adaptive"))
+        queries,result=await rewrite_query(state["query"],self.llm,self.settings.rag_prompt_budget_bytes,strategy=state.get("query_strategy","adaptive"), preserve_language=self.private_corpus)
         return {"search_query":queries[0],"search_queries":queries,"pending_queries":queries,
                 "rewrite_model":result.model,"rewrite_usage":result.usage,
                 "rewrite_attempts":result.attempts,"trace":event("rewrite",t)}
@@ -91,7 +92,8 @@ class AgentNodes:
     async def retry(self,state: AgentState):
         t=perf_counter()
         queries,result=await plan_retry(state["query"],state["grade"].missing_information,
-            state["search_queries"],self.llm,self.settings.rag_prompt_budget_bytes)
+            state["search_queries"],self.llm,self.settings.rag_prompt_budget_bytes,
+            preserve_language=self.private_corpus)
         attempts=state["retry_attempts"]
         return {"pending_queries":queries,
                 "search_queries":state["search_queries"]+queries,

@@ -99,8 +99,13 @@ async def create_session(body: SessionInput, request: Request, owner: Owner):
     session_id = uuid4()
     async with factory(request).begin() as db:
         # Old HTTP threads are 64 hex digits; business threads use a separate namespace.
+        if body.knowledge_base_id is not None:
+            if not request.app.state.settings.knowledge_enabled:
+                raise HTTPException(503, "Knowledge API unavailable")
+            await service.owned_knowledge(db, owner, body.knowledge_base_id, lock=True)
         created = service.now()
         session = Session(id=session_id, user_id=owner, thread_id="biz_"+session_id.hex, title=body.title,
+                          knowledge_base_id=body.knowledge_base_id,
                           created_at=created, updated_at=created)
         db.add(session)
         await db.flush()
@@ -154,14 +159,26 @@ async def send_message(session_id: UUID, body: MessageInput, request: Request,
         await service.owned(db, owner, session_id)
 
     async def run():
-        cached, thread = await service.claim(db_factory, owner, session_id, request_id, body.query)
+        settings = request.app.state.settings
+        cached, thread, scope = await service.claim(db_factory, owner, session_id, request_id, body.query,
+                                                     knowledge_enabled=settings.knowledge_enabled)
         if cached is not None:
             return cached
         try:
-            settings = request.app.state.settings
-            result = await request.app.state.conversation.answer(
-                thread, body.query, evidence_retention=settings.agent_iterative_enabled)
-            return await service.finish(db_factory, owner, session_id, request_id, result)
+            conversation = request.app.state.conversation
+            options = {"evidence_retention": settings.agent_iterative_enabled}
+            if scope is not None:
+                from app.agent.graph import AgentEngine
+                from app.knowledge.agent_backend import ScopedKnowledgeBackend
+                backend = ScopedKnowledgeBackend(request, owner, scope)
+                # Same graph topology, LLM and model resources; bind the tool backend
+                # to this turn only instead of mutating the shared public Agent.
+                scoped_agent = AgentEngine(settings, backend, conversation.llm, private_corpus=True)
+                result = await conversation.answer(thread, body.query, scoped_agent=scoped_agent, **options)
+                result = backend.attach_provenance(result)
+            else:
+                result = await conversation.answer(thread, body.query, **options)
+            return await service.finish(db_factory, owner, session_id, request_id, result, scope=scope)
         except Exception:
             # Checkpoint and business transactions are distinct. Never automatically replay
             # an ambiguous turn; a failed/pending record blocks further generation.

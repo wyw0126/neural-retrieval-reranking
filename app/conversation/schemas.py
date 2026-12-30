@@ -30,6 +30,7 @@ Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, ma
 
 class SessionInput(RequestModel):
     title: Title = "New conversation"
+    knowledge_base_id: Annotated[UUID, Field(strict=False)] | None = None
 
 
 class SessionPatch(RequestModel):
@@ -40,6 +41,7 @@ class SessionResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: UUID
     title: str
+    knowledge_base_id: UUID | None = None
     created_at: datetime
     updated_at: datetime
 

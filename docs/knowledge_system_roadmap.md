@@ -38,7 +38,8 @@ M8.2a 代码已接入（验收待服务器）：0003 持久化 float32 向量、
 无后台任务或持久化 indexing 租约；进程间可能重复计算，但发布时加锁并检查指纹，
 同模型重复索引不重复写入。模型变更时搜索返回 409，逐篇重新索引。
 M8.2b 代码已接入按知识库隔离的 CPU FAISS FlatIP 快照、有界 LRU 和版本校验；默认 exact，
-`KNOWLEDGE_SEARCH_BACKEND=faiss` 启用，完整验收待服务器。会话绑定留在 M8.2c。Cross-Encoder 对问文对的 tokenizer 预算
+`KNOWLEDGE_SEARCH_BACKEND=faiss` 启用，完整验收待服务器。M8.2c 会话绑定代码已接入：不可变的知识库范围、逐轮版本锁定、来源追溯及同一范围多轮检索。
+代码待服务器真实 PostgreSQL/Agent 集成验收。Cross-Encoder 对问文对的 tokenizer 预算
 仍沿用现有模型截断机制，尚未加入自动 pair-aware 重切片。
 
 

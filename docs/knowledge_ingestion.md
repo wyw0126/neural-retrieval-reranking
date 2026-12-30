@@ -44,9 +44,9 @@ python -m alembic current
 python -m alembic upgrade head
 python -m alembic current
 ```
-确认版本为当前 head（0003_knowledge_vectors）后，在原 FastAPI 启动环境加 `KNOWLEDGE_ENABLED=true`，
+确认版本为当前 head（0004_session_knowledge）后，在原 FastAPI 启动环境加 `KNOWLEDGE_ENABLED=true`，
 并保留已验证的 BUSINESS_ENABLED=true、AGENT_ENABLED、POSTGRES 配置和模型路径。
-只重启 FastAPI；若关闭新功能，旧 API 支持 0001、0002 或 0003，不需要降级迁移。
+只重启 FastAPI；若关闭新功能，旧业务 API 也需要当前 0004 迁移，但关闭新功能不需要降级迁移。
 
 ## 接口
 

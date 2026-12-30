@@ -122,3 +122,21 @@ def test_social_skips_resolution():
         await c.answer("a","你好")
         assert not l.inputs
     asyncio.run(run())
+
+
+def test_scoped_agent_concurrent_turn_and_public_isolation():
+    async def run():
+        c, public, _ = engine()
+        private_a, private_b = Agent(), Agent()
+        await asyncio.gather(
+            c.answer("private-a", "a", scoped_agent=private_a),
+            c.answer("private-b", "b", scoped_agent=private_b),
+            c.answer("public", "p"),
+        )
+        assert private_a.calls == ["a"]
+        assert private_b.calls == ["b"]
+        assert public.calls == ["p"]
+        with pytest.raises(RuntimeError, match="private retrieval scope"):
+            await c._turn({"question":"secret", "private_scope":True, "options":{}})
+        assert public.calls == ["p"]
+    asyncio.run(run())

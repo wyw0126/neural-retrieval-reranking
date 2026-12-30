@@ -12,7 +12,7 @@ from sqlalchemy.orm import defer
 
 from app.conversation.api import Owner, Limit, factory
 from app.conversation.models import User, KnowledgeBase, KnowledgeDocument, KnowledgeChunk
-from app.conversation.service import now
+from app.conversation.service import now, owned_knowledge
 from app.schemas import SearchRequest
 from app.knowledge.chunking import MAX_UPLOAD_BYTES, chunk_text, parse_text
 from app.knowledge.schemas import (BaseInput, BasePatch, BaseResponse, BasePage, DocumentResponse,
@@ -32,13 +32,7 @@ def db_factory(request):
 
 
 async def owned(db, owner, base_id, *, lock=False):
-    stmt = select(KnowledgeBase).where(KnowledgeBase.id == base_id, KnowledgeBase.user_id == owner)
-    if lock:
-        stmt = stmt.with_for_update()
-    base = await db.scalar(stmt)
-    if base is None:
-        raise HTTPException(404, "Knowledge base not found")
-    return base
+    return await owned_knowledge(db, owner, base_id, lock=lock)
 
 
 async def owned_document(db, owner, base_id, document_id, *, lock=False, include_source=False):
@@ -364,7 +358,11 @@ async def index_document(base_id: UUID, document_id: UUID, request: Request, own
 
 @router.post("/{base_id}/search", response_model=KnowledgeSearchResponse)
 async def search_base(base_id: UUID, body: SearchRequest, request: Request, owner: Owner):
-    """Authorize each request; cache only vectors and revalidate before publication."""
+    return await scoped_search(base_id, body, request, owner)
+
+
+async def scoped_search(base_id, body, request, owner, *, expected_version=None):
+    """Internal service shared by direct search and private Agent tools."""
     from app.knowledge.vectors import exact_top_k, MAX_READY_CHUNKS
     from app.knowledge.index_cache import FaissSnapshot, SnapshotKey
     from app.retrieval.document_store import Document
@@ -382,6 +380,8 @@ async def search_base(base_id: UUID, body: SearchRequest, request: Request, owne
     async with factory_.begin() as db:
         base = await owned(db, owner, base_id, lock=True)
         engine = vector_engine(request)
+        if expected_version is not None and base.content_version != expected_version:
+            raise HTTPException(409, "Knowledge base changed during turn; start a new session if needed")
         key = SnapshotKey(owner, base_id, base.content_version,
                           engine.knowledge_fingerprint, settings.embedding_dim)
         stale = await db.scalar(select(KnowledgeDocument.id).where(

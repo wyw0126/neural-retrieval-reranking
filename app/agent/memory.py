@@ -3,6 +3,7 @@ import asyncio
 import json
 import re
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from time import perf_counter
 from typing import TypedDict
 
@@ -31,6 +32,7 @@ class ConversationState(TypedDict, total=False):
     history: list[Turn]
     options: dict
     result: dict
+    private_scope: bool
 
 
 class ResolvedQuestion(BaseModel):
@@ -61,6 +63,8 @@ class ConversationEngine:
         self.settings=settings
         self.agent=agent
         self.llm=llm
+        # Runtime-only override, never serialized into checkpoint state/options.
+        self._scoped_agent = ContextVar("conversation_scoped_agent", default=None)
         # Fixed-size lock stripes avoid an unbounded lock map. Same thread is serialized.
         self._locks=[asyncio.Lock() for _ in range(64)]
         builder=StateGraph(ConversationState)
@@ -72,6 +76,10 @@ class ConversationEngine:
     async def _turn(self,state: ConversationState):
         started=perf_counter()
         question=state["question"]
+        scoped_agent = self._scoped_agent.get()
+        if bool(state.get("private_scope", False)) != (scoped_agent is not None):
+            raise RuntimeError("Missing or unexpected private retrieval scope")
+        selected_agent = scoped_agent if scoped_agent is not None else self.agent
         history=bounded_history(state.get("history",[]),self.settings.agent_memory_turns,
                                 self.settings.agent_memory_budget_bytes)
         resolved=question
@@ -93,7 +101,7 @@ class ConversationEngine:
             usage=response.usage.model_dump(mode="json") if response.usage else None
             attempts=response.attempts
         resolution_ms=(perf_counter()-started)*1000
-        result=await self.agent.answer(resolved,**state["options"])
+        result=await selected_agent.answer(resolved,**state["options"])
         answer=result["answer"]
         turn: Turn={"question":question,"resolved_question":resolved,
                     "answer":answer["answer"],"insufficient_evidence":answer["insufficient_evidence"]}
@@ -106,15 +114,20 @@ class ConversationEngine:
                       "resolution_ms":resolution_ms},
             "conversation_total_ms":(perf_counter()-started)*1000}}
 
-    async def answer(self,thread_id: str,question: str,**options):
+    async def answer(self,thread_id: str,question: str,*,scoped_agent=None,**options):
         self._validate_thread(thread_id)
         question=SearchRequest(query=question).query
         config={"configurable":{"thread_id":thread_id}}
         async with self._locks[hash(thread_id)%len(self._locks)]:
             # A previous failed turn may have pending work; a new invocation explicitly
             # replaces its input rather than resuming it. History only changes on successful turn.
-            final=await self.graph.ainvoke({"question":question,"options":options,"result":{}},config)
-            return {**final["result"],"thread_id":thread_id}
+            token = self._scoped_agent.set(scoped_agent)
+            try:
+                final=await self.graph.ainvoke({"question":question,"options":options,"result":{},
+                                               "private_scope":scoped_agent is not None},config)
+                return {**final["result"],"thread_id":thread_id}
+            finally:
+                self._scoped_agent.reset(token)
 
     async def history(self,thread_id: str):
         self._validate_thread(thread_id)

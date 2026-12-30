@@ -27,4 +27,4 @@ python -m pytest -v tests/test_knowledge_chunking.py tests/test_knowledge_schema
 ```
 配置独立、可丢弃的 TEST_BUSINESS_DATABASE_URL 后再执行 PostgreSQL 测试。
 API 测试使用 stub embedding，不能代替真实模型的效果与性能验证。
-M8.2b 的私有 FAISS 快照代码见 knowledge_index_cache.md；Agent 会话绑定留待 M8.2c。
+M8.2b 的私有 FAISS 快照代码见 knowledge_index_cache.md；Agent 会话绑定代码见 knowledge_agent.md，仍待集成验收。

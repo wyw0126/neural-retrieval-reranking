@@ -68,8 +68,12 @@ class ToolRegistry:
         n = min(self.settings.rerank_top_k,k) if args.top_k is None else args.top_k
         if n > k:
             raise ValueError("top_k must not exceed retrieve_top_k")
-        raw = await asyncio.to_thread(self.retrieval.search,args.query,
-            retrieve_top_k=k,rerank_top_k=n,use_reranker=spec.use_reranker)
+        options = dict(retrieve_top_k=k, rerank_top_k=n, use_reranker=spec.use_reranker)
+        async_search = getattr(self.retrieval, "async_search", None)
+        if async_search is not None:
+            raw = await async_search(args.query, **options)
+        else:
+            raw = await asyncio.to_thread(self.retrieval.search, args.query, **options)
         result = SearchResponse.model_validate(raw)
         if (result.query != args.query or result.use_reranker != spec.use_reranker
                 or result.requested_retrieve_top_k != k or result.requested_result_top_k != n

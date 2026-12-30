@@ -42,9 +42,9 @@ def after_retry(state: AgentState):
 
 
 class AgentEngine:
-    def __init__(self,settings: Settings,retrieval: SearchBackend,llm: GenerationBackend):
+    def __init__(self,settings: Settings,retrieval: SearchBackend,llm: GenerationBackend, *, private_corpus=False):
         self.settings=settings
-        nodes=AgentNodes(settings,retrieval,llm)
+        nodes=AgentNodes(settings,retrieval,llm,private_corpus=private_corpus)
         builder=StateGraph(AgentState)
         for name in ("route","direct","unsupported","rewrite","retrieve","context","grade","retry","generate","validate","refuse"):
             builder.add_node(name,getattr(nodes,name))

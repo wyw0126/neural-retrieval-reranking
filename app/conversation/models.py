@@ -25,6 +25,9 @@ class Session(Base):
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
     user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
     thread_id: Mapped[str] = mapped_column(String(64), unique=True)
+    # Retain the scope ID after knowledge-base deletion: never fall back to public.
+    # Ownership/existence are checked transactionally by the business service.
+    knowledge_base_id: Mapped[UUID | None] = mapped_column(Uuid)
     title: Mapped[str] = mapped_column(String(200))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
