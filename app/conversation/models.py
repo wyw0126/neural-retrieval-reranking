@@ -53,3 +53,51 @@ class Message(Base):
               postgresql_where=text("role = 'user' AND status = 'pending'"),
               sqlite_where=text("role = 'user' AND status = 'pending'")),
     )
+
+
+class KnowledgeBase(Base):
+    __tablename__ = "knowledge_bases"
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    name: Mapped[str] = mapped_column(String(200))
+    description: Mapped[str] = mapped_column(Text, default="")
+    content_version: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    __table_args__ = (Index("ix_knowledge_bases_owner_id", "user_id", "id"),
+                      CheckConstraint("content_version >= 0", name="ck_kb_content_version"))
+
+
+class KnowledgeDocument(Base):
+    __tablename__ = "knowledge_documents"
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    knowledge_base_id: Mapped[UUID] = mapped_column(ForeignKey("knowledge_bases.id", ondelete="CASCADE"))
+    filename: Mapped[str] = mapped_column(String(200))
+    source_text: Mapped[str] = mapped_column(Text)
+    content_hash: Mapped[str] = mapped_column(String(64))
+    source_bytes: Mapped[int] = mapped_column(Integer)
+    chunk_count: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(16))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    __table_args__ = (
+        UniqueConstraint("knowledge_base_id", "content_hash", name="uq_knowledge_document_hash"),
+        Index("ix_knowledge_documents_base_id", "knowledge_base_id", "id"),
+        CheckConstraint("source_bytes > 0 AND source_bytes <= 1048576", name="ck_kdoc_bytes"),
+        CheckConstraint("chunk_count > 0 AND chunk_count <= 4096", name="ck_kdoc_chunks"),
+        CheckConstraint("status IN ('parsed', 'indexing', 'ready', 'failed')", name="ck_kdoc_status"),
+    )
+
+
+class KnowledgeChunk(Base):
+    __tablename__ = "knowledge_chunks"
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer(), "sqlite"), Identity(), primary_key=True)
+    document_id: Mapped[UUID] = mapped_column(ForeignKey("knowledge_documents.id", ondelete="CASCADE"))
+    ordinal: Mapped[int] = mapped_column(Integer)
+    start_offset: Mapped[int] = mapped_column(Integer)
+    end_offset: Mapped[int] = mapped_column(Integer)
+    content: Mapped[str] = mapped_column(Text)
+    __table_args__ = (
+        UniqueConstraint("document_id", "ordinal", name="uq_knowledge_chunk_ordinal"),
+        CheckConstraint("ordinal >= 0 AND start_offset >= 0 AND end_offset > start_offset",
+                        name="ck_kchunk_offsets"),
+    )

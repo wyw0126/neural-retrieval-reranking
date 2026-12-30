@@ -68,6 +68,7 @@ class Settings(BaseSettings):
     business_jwt_secret: SecretStr = SecretStr("")
     business_token_minutes: int = Field(default=30, ge=1, le=1440)
     business_pool_size: int = Field(default=5, ge=1, le=50)
+    knowledge_enabled: bool = False
 
     rag_enabled: bool = False
     rag_max_concurrent_requests: int = Field(default=4, ge=1, le=100)
@@ -110,6 +111,8 @@ class Settings(BaseSettings):
             raise ValueError("rerank_top_k must not exceed retrieve_top_k")
         if self.rag_min_document_budget > self.rag_document_budget:
             raise ValueError("rag_min_document_budget must not exceed rag_document_budget")
+        if self.knowledge_enabled and not self.business_enabled:
+            raise ValueError("Knowledge API requires the business API")
         if self.business_enabled:
             if not self.agent_enabled or self.agent_memory_backend != "postgres":
                 raise ValueError("Business API requires Agent with PostgreSQL checkpoints")

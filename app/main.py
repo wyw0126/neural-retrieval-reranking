@@ -77,6 +77,8 @@ def create_app(
                     from app.conversation.database import open_database
                     application.state.business_db = await resources.enter_async_context(open_database(config))
                     application.state.business_auth_slots = asyncio.Semaphore(4)
+                    if config.knowledge_enabled:
+                        application.state.knowledge_upload_slots = asyncio.Semaphore(4)
                 application.state.engine = engine
                 application.state.ready = True
                 logger.info("Retrieval engine ready in %.3f seconds", perf_counter() - started)
@@ -127,6 +129,8 @@ def create_app(
     if business_available:
         from app.conversation.api import router as conversation_router
         application.include_router(conversation_router)
+        from app.knowledge.api import router as knowledge_router
+        application.include_router(knowledge_router)
     return application
 
 
