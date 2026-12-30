@@ -49,6 +49,7 @@ def create_app(
         application.state.conversation = None
         application.state.agent_slots = None
         application.state.agent_tasks = set()
+        application.state.knowledge_tasks = set()
         config = settings if settings is not None else load_settings()
         application.state.settings = config
         if config.business_enabled and not business_available:
@@ -79,6 +80,7 @@ def create_app(
                     application.state.business_auth_slots = asyncio.Semaphore(4)
                     if config.knowledge_enabled:
                         application.state.knowledge_upload_slots = asyncio.Semaphore(4)
+                        application.state.knowledge_compute_slots = asyncio.Semaphore(2)
                 application.state.engine = engine
                 application.state.ready = True
                 logger.info("Retrieval engine ready in %.3f seconds", perf_counter() - started)
@@ -89,6 +91,8 @@ def create_app(
                     await asyncio.gather(*tuple(application.state.rag_tasks), return_exceptions=True)
                 if application.state.agent_tasks:
                     await asyncio.gather(*tuple(application.state.agent_tasks), return_exceptions=True)
+                if application.state.knowledge_tasks:
+                    await asyncio.gather(*tuple(application.state.knowledge_tasks), return_exceptions=True)
                 application.state.business_db = None
                 application.state.conversation = None
                 application.state.agent_slots = None

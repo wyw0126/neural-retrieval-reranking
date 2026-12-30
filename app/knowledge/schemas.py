@@ -5,7 +5,7 @@ from uuid import UUID
 
 from pydantic import AfterValidator, StringConstraints
 
-from app.schemas import RequestModel, ResponseModel
+from app.schemas import RequestModel, ResponseModel, SearchHitResponse
 
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
@@ -74,3 +74,17 @@ class ChunkResponse(ResponseModel):
 class ChunkPage(ResponseModel):
     items: list[ChunkResponse]
     next_cursor: int | None
+
+
+class KnowledgeHit(SearchHitResponse):
+    document_id: UUID
+    filename: str
+    start_offset: int
+    end_offset: int
+
+
+class KnowledgeSearchResponse(ResponseModel):
+    knowledge_base_id: UUID
+    content_version: int
+    candidate_count: int
+    results: list[KnowledgeHit]

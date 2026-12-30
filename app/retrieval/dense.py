@@ -92,6 +92,23 @@ class DenseRetriever:
                 raise RuntimeError("Query embeddings are not unit normalized")
         return vectors
 
+    def encode_knowledge_document(self, source):
+        from app.knowledge.vectors import fit_chunks
+        with timed_lock(self._lock, "dense_lock_wait"):
+            def token_count(value):
+                return len(self.model.tokenizer(value, add_special_tokens=True,
+                                                truncation=False)["input_ids"])
+            chunks = fit_chunks(source, token_count, self.max_seq_length)
+            vectors = self._encode([chunk.text for chunk in chunks])
+            return chunks, vectors
+
+    def encode_knowledge_query(self, query):
+        with timed_lock(self._lock, "dense_lock_wait"):
+            if len(self.model.tokenizer(query, add_special_tokens=True,
+                                        truncation=False)["input_ids"]) > self.max_seq_length:
+                raise ValueError("Query exceeds encoder token limit")
+            return self._encode([query])[0]
+
     def retrieve_many(self, queries: list[str], top_k: int | None = None) -> list[list[RetrievalHit]]:
         if not queries:
             return []

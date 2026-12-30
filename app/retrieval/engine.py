@@ -81,6 +81,19 @@ class RetrievalEngine:
             "reranker_max_length": self.settings.max_length,
         }
 
+    @property
+    def knowledge_fingerprint(self):
+        return f"{self.dense.model_hash}:v1:{self.settings.embedding_dim}:{self.dense.max_seq_length}"
+
+    def encode_knowledge_document(self, source):
+        with self._slots:
+            return self.dense.encode_knowledge_document(source)
+
+    def encode_knowledge_query(self, query):
+        self._validate_query(query)
+        with self._slots:
+            return self.dense.encode_knowledge_query(query)
+
     def retrieve(self, query: str, top_k: int | None = None) -> SearchResponse:
         k = self.settings.retrieve_top_k if top_k is None else top_k
         return self.search(query, retrieve_top_k=k, rerank_top_k=k, use_reranker=False)

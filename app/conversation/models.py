@@ -2,7 +2,7 @@
 from datetime import datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import (BigInteger, Integer, JSON, CheckConstraint, DateTime, ForeignKey, Identity,
+from sqlalchemy import (BigInteger, Integer, JSON, LargeBinary, CheckConstraint, DateTime, ForeignKey, Identity,
                         Index, String, Text, UniqueConstraint, Uuid, func, text)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -77,6 +77,7 @@ class KnowledgeDocument(Base):
     content_hash: Mapped[str] = mapped_column(String(64))
     source_bytes: Mapped[int] = mapped_column(Integer)
     chunk_count: Mapped[int] = mapped_column(Integer)
+    indexed_model: Mapped[str | None] = mapped_column(String(128))
     status: Mapped[str] = mapped_column(String(16))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     __table_args__ = (
@@ -96,6 +97,7 @@ class KnowledgeChunk(Base):
     start_offset: Mapped[int] = mapped_column(Integer)
     end_offset: Mapped[int] = mapped_column(Integer)
     content: Mapped[str] = mapped_column(Text)
+    embedding: Mapped[bytes | None] = mapped_column(LargeBinary)
     __table_args__ = (
         UniqueConstraint("document_id", "ordinal", name="uq_knowledge_chunk_ordinal"),
         CheckConstraint("ordinal >= 0 AND start_offset >= 0 AND end_offset > start_offset",
