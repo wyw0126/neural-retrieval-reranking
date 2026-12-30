@@ -140,3 +140,24 @@ python scripts/evaluation/replay_weighted_rrf.py --run results/m7/hybrid_paired 
 精排模式不调用 LLM，核对服务模型/文档库元数据与原缓存的一致性。
 精排耗时仅包含文档读取和精排 HTTP 阶段。70条原数据用于探索参数，
 正式结论需要固定权重、在未参与选择的独立查询上复验。
+
+### 4.1 理论临界点与候选配额
+
+在双路各召回100、融合保留100、RRF常数60时，alpha > 160/221
+意味着任何 BM25 独有候选分数都低于每个 Dense 候选，候选集合不变。
+交集文档仍可能改变排序。alpha 在 0.65–0.70 附近适合进一步探索。
+新统计 `bm25_only_count` 与 `dense_removed_count` 是每条查询的平均数量，
+区别于 qrels 新增、丢失数；可用于直接验证临界点。
+
+候选配额从 BM25 排名中选择不在完整 Dense 候选列表的文档，预留 Q 个槽位，
+不足时由剩余 Dense 候选补足。固定候选预算，不追加额外精排计算。
+配额候选池内部的顺序不代表相关性排名，因此不报告配额的精排前 Top10 指标。
+
+```bash
+python scripts/evaluation/replay_weighted_rrf.py --run results/m7/hybrid_paired --dataset "$DATA" --output results/m7/quota_probe --weights 0.65 0.68 0.7 0.725 1 --quotas 0 5 10 15 20 30 50
+# 先看配额 recall 和 rescued/lost，以下 5、10 仅为示例：
+python scripts/evaluation/replay_weighted_rrf.py --run results/m7/hybrid_paired --dataset "$DATA" --output results/m7/quota_and_rrf_ce --weights 0.5 0.65 0.68 0.7 1 --quotas 5 10 --rerank
+```
+
+先在70条探索数据上选方案；确认收益后才在未参与权重/配额选择的独立查询上验证。
+加权和配额都不改变原 BM25 召回的时间开销。

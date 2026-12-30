@@ -1,6 +1,7 @@
-"""Replay weighted RRF from a completed evaluate_hybrid.py run, without BM25/LLM calls.
+"""Replay weighted RRF and candidate quota fusion from cached rankings, without retrieval/LLM calls.
 
 The weights are Dense shares, with BM25 share = 1 - alpha.
+Optional --quotas reserves slots for BM25-only passages.
 Optional --rerank uses the existing /rerank endpoint on the fixed candidate budget.
 This is exploratory tuning on the cached dataset, not an independent test.
 """
@@ -27,6 +28,21 @@ def weighted_rrf(dense, sparse, k, alpha, constant=60):
         for rank, pid in enumerate(dict.fromkeys(ids), 1):
             scores[pid] = scores.get(pid, 0.) + weight / (constant + rank)
     return sorted(scores, key=lambda pid: (-scores[pid], pid))[:k]
+
+
+def quota_fusion(dense, sparse, k, quota):
+    """Reserve up to quota BM25-only slots, backfill with dense candidates.
+
+    BM25-only means absent from the entire cached dense list; overlapping
+    passages cannot occupy the reserved slots. The result is a candidate
+    pool, not a comparable pre-rerank ranking (dense candidates first).
+    """
+    if type(quota) is not int or not 0 <= quota <= k or k < 1:
+        raise ValueError("Invalid sparse quota")
+    dense = list(dict.fromkeys(dense))[:k]
+    dense_set = set(dense)
+    added = [pid for pid in dict.fromkeys(sparse) if pid not in dense_set][:quota]
+    return dense[:k-len(added)] + added
 
 
 def ranking_metrics(ids, gold):
@@ -87,24 +103,31 @@ def load_cache(run, dataset):
     return manifest, rows, cases
 
 
-def evaluate(rows, cases, k, weights, reranker=None):
+def evaluate(rows, cases, k, weights, reranker=None, *, quotas=()):
     report=[]
     for row in rows:
         c=cases[row["case_id"]]
         gold=set(c["gold_passage_ids"])
         d,s=(row["rankings"][name]["ids"] for name in ("dense","bm25"))
         groups={}
-        for a in weights:
-            ids=weighted_rrf(d,s,k,a)
+        candidates = [(str(a),weighted_rrf(d,s,k,a)) for a in weights]
+        candidates += [(f"quota_{q}",quota_fusion(d,s,k,q)) for q in quotas]
+        for name,ids in candidates:
             result=dict(ids=ids, **ranking_metrics(ids,gold),
+                        bm25_only_count=len(set(ids)-set(d)),
+                        dense_removed_count=len(set(d)-set(ids)),
                         rescued_gold=len((set(ids)-set(d))&gold),
                         lost_gold=len((set(d)-set(ids))&gold))
+            if name.startswith("quota_"):
+                # The ordering is an implementation convenience, not a ranking.
+                for metric in ("recall_at_10","mrr_at_10","ndcg_at_10"):
+                    del result[metric]
             if reranker is not None:
                 start=perf_counter()
                 ranked=reranker(c["query"],ids)
                 ms=(perf_counter()-start)*1000
                 result["rerank"]=dict(ids=ranked,stage_ms=ms,**ranking_metrics(ranked,gold))
-            groups[str(a)]=result
+            groups[name]=result
         report.append(dict(case_id=c["case_id"], groups=groups))
     return report
 
@@ -133,6 +156,7 @@ def main():
     p.add_argument("--dataset",type=Path,required=True)
     p.add_argument("--output",type=Path,required=True)
     p.add_argument("--weights",nargs="+",type=float,default=[0,.25,.5,.65,.75,.85,.9,.95,1])
+    p.add_argument("--quotas",nargs="+",type=int,default=[],help="BM25-only slots; dense backfills unused slots")
     p.add_argument("--rerank",action="store_true",help="Run the existing local Cross-Encoder API")
     p.add_argument("--base-url",default="http://127.0.0.1:8000")
     p.add_argument("--timeout",type=float,default=60)
@@ -140,6 +164,8 @@ def main():
     if any(not 0<=w<=1 for w in a.weights) or len(set(a.weights))!=len(a.weights) or a.timeout<=0:
         p.error("Weights must be distinct Dense shares in [0,1]; timeout must be positive")
     m,rows,cases=load_cache(a.run,a.dataset)
+    if any(not 0<=q<=m["k"] for q in a.quotas) or len(set(a.quotas))!=len(a.quotas):
+        p.error("Quotas must be distinct integers between 0 and cached k")
     if a.output.exists():
         p.error("Output directory already exists")
     if a.rerank:
@@ -161,21 +187,24 @@ def main():
                 raise ValueError("Current model/document store does not match cached run")
             def rank(query,ids):
                 return [r.passage_id for r in rerank(client,query,ids,store)]
-            result=evaluate(rows,cases,m["k"],a.weights,rank)
+            result=evaluate(rows,cases,m["k"],a.weights,rank,quotas=a.quotas)
             if model_info()!=m["models"]:
                 raise ValueError("Model metadata changed during reranking")
     else:
-        result=evaluate(rows,cases,m["k"],a.weights)
-    report=dict(cases=len(result),candidate_k=m["k"],weights= summarize(result),
+        result=evaluate(rows,cases,m["k"],a.weights,quotas=a.quotas)
+    summary=summarize(result)
+    report=dict(cases=len(result),candidate_k=m["k"],weights={k:v for k,v in summary.items() if not k.startswith("quota_")},
+        quotas={k.removeprefix("quota_"):v for k,v in summary.items() if k.startswith("quota_")},
         cached_retrieval_ms={name:mean(r["rankings"][name]["latency_ms"] for r in rows)
                              for name in ("dense","bm25")},
         limitations=["Exploratory sweep on the original dataset; use independent queries for final selection.",
           "No fresh retrieval timings; cached BM25 cost remains even if its weight is small.",
           "Optional rerank timings cover document load and HTTP rerank only, not end-to-end retrieval.",
-          "Qrels are relevance labels, not answer correctness."])
+          "Qrels are relevance labels, not answer correctness.",
+          "Quota pools have no comparable pre-rerank ordering; only candidate recall and post-rerank metrics are reported."])
     a.output.mkdir(parents=True,exist_ok=False)
     (a.output/"manifest.json").write_text(json.dumps(dict(source_run=str(a.run),dataset_sha256=m["dataset_sha256"],
-        case_ids=m["case_ids"],models=m["models"],k=m["k"],weights=a.weights,rerank=a.rerank),indent=2))
+        case_ids=m["case_ids"],models=m["models"],k=m["k"],weights=a.weights,quotas=a.quotas,rerank=a.rerank),indent=2))
     with (a.output/"rows.jsonl").open("x") as f:
         for row in result:
             f.write(json.dumps(row,allow_nan=False)+"\n")

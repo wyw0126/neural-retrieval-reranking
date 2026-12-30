@@ -3,7 +3,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from scripts.evaluation.replay_weighted_rrf import weighted_rrf, evaluate, summarize, load_cache
+from scripts.evaluation.replay_weighted_rrf import weighted_rrf, quota_fusion, evaluate, summarize, load_cache
 
 
 class WeightedRRFTests(unittest.TestCase):
@@ -16,6 +16,29 @@ class WeightedRRFTests(unittest.TestCase):
         self.assertEqual(weighted_rrf(d,[],3,0),[])
         with self.assertRaises(ValueError):
             weighted_rrf(d,s,3,1.1)
+
+    def test_quota_backfill_and_overlap(self):
+        dense=[1,2,3,4,5]
+        sparse=[2,6,5,7,7]
+        self.assertEqual(quota_fusion(dense,sparse,5,0),dense)
+        self.assertEqual(quota_fusion(dense,sparse,5,1),[1,2,3,4,6])
+        self.assertEqual(quota_fusion(dense,sparse,5,4),[1,2,3,6,7])
+        self.assertEqual(quota_fusion(dense,[],5,3),dense)
+        with self.assertRaises(ValueError):
+            quota_fusion(dense,sparse,5,6)
+
+    def test_threshold_and_quota_metrics(self):
+        dense=list(range(100))
+        sparse=list(range(100,200))
+        self.assertEqual(set(weighted_rrf(dense,sparse,100,.725)),set(dense))
+        rows=[{"case_id":"a","rankings":{"dense":{"ids":dense},"bm25":{"ids":sparse}}}]
+        cases={"a":{"case_id":"a","query":"q","gold_passage_ids":[100]}}
+        r=summarize(evaluate(rows,cases,100,[.725],lambda q,ids:ids[-10:],quotas=[5]))
+        self.assertEqual(r["0.725"]["bm25_only_count"],0)
+        self.assertEqual(r["quota_5"]["bm25_only_count"],5)
+        self.assertEqual(r["quota_5"]["rescued_gold_total"],1)
+        self.assertNotIn("ndcg_at_10",r["quota_5"])
+        self.assertEqual(r["quota_5"]["rerank"]["recall_at_10"],1)
 
     def test_counts(self):
         rows=[{"case_id":"a","rankings":{"dense":{"ids":[1,2]},"bm25":{"ids":[3,4]}}}]
