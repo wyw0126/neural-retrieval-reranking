@@ -6,6 +6,7 @@ from threading import BoundedSemaphore
 from time import perf_counter
 
 from app.config import Settings
+from app.observability.metrics import retrieval_slot
 from app.retrieval.timing import collect
 from app.retrieval.dense import DenseRetriever
 from app.retrieval.document_store import DocumentStore, Document
@@ -86,12 +87,12 @@ class RetrievalEngine:
         return f"{self.dense.model_hash}:v1:{self.settings.embedding_dim}:{self.dense.max_seq_length}"
 
     def encode_knowledge_document(self, source):
-        with self._slots:
+        with retrieval_slot(self._slots):
             return self.dense.encode_knowledge_document(source)
 
     def encode_knowledge_query(self, query):
         self._validate_query(query)
-        with self._slots:
+        with retrieval_slot(self._slots):
             return self.dense.encode_knowledge_query(query)
 
     def retrieve(self, query: str, top_k: int | None = None) -> SearchResponse:
@@ -100,7 +101,7 @@ class RetrievalEngine:
 
     def rerank(self, query: str, documents: list[Document], top_k: int | None = None):
         """Score caller-supplied documents without accessing FAISS or SQLite."""
-        with self._slots:
+        with retrieval_slot(self._slots):
             return self.reranker.rerank(query, documents, top_k)
 
     def search(self, query: str, *, retrieve_top_k: int | None = None,
@@ -113,7 +114,7 @@ class RetrievalEngine:
         if n > k:
             raise ValueError("rerank_top_k must not exceed retrieve_top_k")
         started = perf_counter()
-        with collect() as detail, self._slots:
+        with collect() as detail, retrieval_slot(self._slots):
             acquired = perf_counter()
             hits = self.dense.retrieve(query, top_k=k)
             retrieved = perf_counter()

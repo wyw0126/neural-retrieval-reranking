@@ -8,6 +8,7 @@ import httpx
 from pydantic import BaseModel, ValidationError
 
 from app.config import Settings
+from app.observability.metrics import current as metrics_context
 from app.llm.exceptions import LLMConfigurationError, LLMRequestError, LLMResponseError, LLMStructuredOutputError
 from app.llm.schemas import ChatMessage, ChatResult, TokenUsage
 
@@ -77,19 +78,41 @@ class LLMClient:
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
         started = perf_counter()
+        metrics = metrics_context.get()
         for attempt in range(1, self.settings.llm_max_retries + 2):
+            if metrics is not None and attempt > 1:
+                metrics.llm_retries.inc()
+            attempt_started = perf_counter()
+            outcome = "error"
             try:
                 response = await self.http.post("chat/completions", json=payload)
-            except (httpx.TimeoutException, httpx.NetworkError) as exc:
+                if response.is_success:
+                    outcome = "invalid_response"
+                    result = self._parse(response, attempt, started)
+                    outcome = "success"
+                    if metrics is not None:
+                        metrics.observe_usage(result.usage)
+                    return result
+                outcome = "http_" + str(response.status_code // 100) + "xx"
+                if response.status_code not in RETRYABLE or attempt > self.settings.llm_max_retries:
+                    raise LLMRequestError(response.status_code)
+            except httpx.TimeoutException:
+                outcome = "timeout"
+                if attempt > self.settings.llm_max_retries:
+                    raise LLMRequestError() from None
+            except httpx.NetworkError:
+                outcome = "network_error"
                 if attempt > self.settings.llm_max_retries:
                     raise LLMRequestError() from None
             except httpx.HTTPError:
+                outcome = "transport_error"
                 raise LLMRequestError() from None
-            else:
-                if response.is_success:
-                    return self._parse(response, attempt, started)
-                if response.status_code not in RETRYABLE or attempt > self.settings.llm_max_retries:
-                    raise LLMRequestError(response.status_code)
+            except asyncio.CancelledError:
+                outcome = "cancelled"
+                raise
+            finally:
+                if metrics is not None:
+                    metrics.llm.labels(outcome).observe(perf_counter()-attempt_started)
             await asyncio.sleep(min(0.5 * 2 ** (attempt - 1), 8))
         raise LLMRequestError()
 
@@ -133,6 +156,11 @@ class LLMClient:
                 )))
             if max_message_bytes is not None and message_bytes(current) > max_message_bytes:
                 raise LLMStructuredOutputError("JSON request exceeds message byte budget")
+            # Each structured repair is a separate generation; chat() counts transport attempts.
+            if feedback is not None:
+                metrics = metrics_context.get()
+                if metrics is not None:
+                    metrics.llm_json_repairs.inc()
             result = await self.chat(current, json_mode=True)
             attempts += result.attempts
             usages.append(result.usage)

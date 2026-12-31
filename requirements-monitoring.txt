@@ -1,0 +1,2 @@
+# Optional Prometheus instrumentation; install alongside service dependencies.
+prometheus-client>=0.20,<1

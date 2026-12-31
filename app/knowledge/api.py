@@ -274,16 +274,22 @@ async def delete_document(base_id: UUID, document_id: UUID, request: Request, ow
 async def compute(request, operation, *args):
     """Bound work and hold its slot until the actual thread finishes."""
     slots = request.app.state.knowledge_compute_slots
+    metrics = getattr(request.app.state, "metrics", None)
     if slots.locked():
+        if metrics is not None:
+            metrics.rejected.labels("knowledge_compute").inc()
         raise HTTPException(429, "Knowledge compute busy", headers={"Retry-After": "1"})
     await slots.acquire()
     tasks = request.app.state.knowledge_tasks
     task = asyncio.create_task(asyncio.to_thread(operation, *args))
     tasks.add(task)
+    started = metrics.begin("knowledge_compute") if metrics is not None else None
 
     def finished(done):
         tasks.discard(done)
         slots.release()
+        if metrics is not None:
+            metrics.task_done("knowledge_compute", started, done)
         if not done.cancelled():
             done.exception()
 

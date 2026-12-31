@@ -26,3 +26,5 @@ results/rankings/
 .env
 .env.*
 !.env.example
+# Local monitoring secrets and time-series data
+/deploy/monitoring/runtime/

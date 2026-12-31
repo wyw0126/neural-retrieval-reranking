@@ -12,6 +12,7 @@ from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Scope, Receive, Send, Message
 
 from app.schemas import ErrorResponse
+from app.observability.metrics import current, METHODS, ERROR_CODES
 
 logger = logging.getLogger("app.api")
 
@@ -19,6 +20,9 @@ logger = logging.getLogger("app.api")
 def error_response(request: Request, status: int, code: str, message: str,
                    *, details=None, headers=None) -> JSONResponse:
     request_id = getattr(request.state, "request_id", None) or uuid4().hex
+    metrics = current.get()
+    if metrics is not None:
+        metrics.errors.labels(code if code in ERROR_CODES else "OTHER", str(status)).inc()
     payload = ErrorResponse(code=code, message=message, request_id=request_id,
                             details=details)
     return JSONResponse(
@@ -64,6 +68,13 @@ class RequestContextMiddleware:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
+        metrics = getattr(scope["app"].state, "metrics", None)
+        # Do not measure monitoring scrapes themselves.
+        if scope["path"] == "/metrics":
+            metrics = None
+        token = current.set(metrics)
+        if metrics is not None:
+            metrics.http_inflight.inc()
         request_id = uuid4().hex
         scope.setdefault("state", {})["request_id"] = request_id
         started = perf_counter()
@@ -92,6 +103,13 @@ class RequestContextMiddleware:
                                       "Internal server error")
             await response(scope, receive, send_with_context)
         finally:
+            current.reset(token)
+            if metrics is not None:
+                route_label = getattr(scope.get("route"), "path", "<unmatched>")
+                method = scope["method"] if scope["method"] in METHODS else "OTHER"
+                metrics.http_inflight.dec()
+                metrics.http.labels(method, route_label, str(status) if response_started else "none").inc()
+                metrics.http_seconds.labels(method, route_label).observe(perf_counter()-started)
             # Log the route template instead of request text, URL query, or body.
             route = getattr(scope.get("route"), "path", "<unmatched>")
             logger.info("request_id=%s method=%s route=%s status=%d elapsed_ms=%.3f",

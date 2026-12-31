@@ -2,6 +2,8 @@
 import asyncio
 import json
 from math import isfinite
+from time import perf_counter
+from app.observability.metrics import current
 
 
 STAGES = frozenset({"claim", "replay", "resolve", "route", "direct", "unsupported",
@@ -42,6 +44,9 @@ class ProgressBuffer:
 
 async def stream_events(progress, wait_result, idempotency_key, *, heartbeat_seconds=10):
     """Cancel only the waiter on disconnect. wait_result must shield actual work."""
+    metrics = current.get()
+    started = perf_counter()
+    outcome = "incomplete"
     waiter = asyncio.create_task(wait_result())
     reader = None
     try:
@@ -69,10 +74,14 @@ async def stream_events(progress, wait_result, idempotency_key, *, heartbeat_sec
                     yield frame("stage", progress.queue.get_nowait())
                 kind, payload = waiter.result()
                 yield frame(kind, {"idempotency_key": idempotency_key, **payload})
+                outcome = "done" if kind == "done" else "error"
                 return
             if reader is None:
                 reader = asyncio.create_task(progress.queue.get())
     finally:
+        if metrics is not None:
+            metrics.sse.labels(outcome).inc()
+            metrics.sse_seconds.labels(outcome).observe(perf_counter()-started)
         progress.close()
         tasks = [task for task in (reader, waiter) if task is not None]
         for task in tasks:

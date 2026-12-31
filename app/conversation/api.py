@@ -180,7 +180,11 @@ async def execute_turn(request, db_factory, owner, session_id, request_id, query
             result = await conversation.answer(thread, query, **options)
         t = perf_counter()
         emit("persist", "started")
-        completed = await service.finish(db_factory, owner, session_id, request_id, result, scope=scope)
+        try:
+            completed = await service.finish(db_factory, owner, session_id, request_id, result, scope=scope)
+        except Exception:
+            emit("persist", "failed", (perf_counter()-t)*1000)
+            raise
         emit("persist", "completed", (perf_counter()-t)*1000)
         return completed
     except Exception:

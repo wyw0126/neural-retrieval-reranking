@@ -10,6 +10,7 @@ from app.conversation.models import KnowledgeBase, KnowledgeDocument, KnowledgeI
 from app.conversation.service import now
 from app.knowledge.indexing import publish_embeddings
 from app.knowledge.job_policy import claimable, lease_valid, retry_at
+from app.observability.metrics import job_transition
 
 
 ACTIVE = ("queued", "running")
@@ -169,6 +170,9 @@ async def fail(factory, claim, code, *, retryable, retry_base_seconds):
             job.available_at = retry_at(t, job.attempts, retry_base_seconds)
             job.updated_at = t
             doc.status = "parsed"
+            outcome = "retry_scheduled"
         else:
             terminal(job, doc, code, t)
-        return True
+            outcome = "failed"
+    job_transition(outcome)
+    return True

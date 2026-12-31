@@ -133,7 +133,10 @@ async def start_agent_task(request, operation):
     """Acquire a slot and transfer its lifetime to the actual operation task."""
     state = request.app.state
     slots = state.agent_slots
+    metrics = getattr(state, "metrics", None)
     if slots.locked():
+        if metrics is not None:
+            metrics.rejected.labels("agent").inc()
         return None
     await slots.acquire()
     try:
@@ -142,8 +145,12 @@ async def start_agent_task(request, operation):
         slots.release()
         raise
 
+    started = metrics.begin("agent") if metrics is not None else None
+
     def finished(done):
         slots.release()
+        if metrics is not None:
+            metrics.task_done("agent", started, done)
         state.agent_tasks.discard(done)
         if not done.cancelled():
             done.exception()

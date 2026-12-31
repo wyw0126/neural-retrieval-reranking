@@ -36,6 +36,8 @@ class Settings(BaseSettings):
     retrieve_top_k: int = Field(default=100, ge=1, le=200)
     rerank_top_k: int = Field(default=10, ge=1, le=200)
     max_concurrent_searches: int = Field(default=1, ge=1)
+    metrics_enabled: bool = False
+    metrics_token: SecretStr = SecretStr("")
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
 
     llm_base_url: str = ""
@@ -110,6 +112,11 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_top_k(self):
+        if self.metrics_enabled:
+            token = self.metrics_token.get_secret_value()
+            if len(token.encode("utf-8")) < 32 or token in (self.agent_api_key.get_secret_value(),
+                    self.business_jwt_secret.get_secret_value(), self.llm_api_key.get_secret_value()):
+                raise ValueError("METRICS_TOKEN must be separate and at least 32 bytes")
         if self.faiss_index_type == "ivf_flat" and self.faiss_device != "cpu":
             raise ValueError("IVF-Flat serving currently requires CPU FAISS")
         if self.faiss_index_type == "flat" and self.faiss_parallel_mode != 0:

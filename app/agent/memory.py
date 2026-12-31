@@ -88,20 +88,24 @@ class ConversationEngine:
         model=None
         usage=None
         attempts=0
-        if history and social_reply(question) is None:
-            messages=[ChatMessage(role="system",content=SYSTEM),
-                      ChatMessage(role="user",content=json.dumps({"history":history,"question":question},
-                                                                ensure_ascii=False,separators=(",",":")))]
-            budget=self.settings.rag_prompt_budget_bytes
-            if message_bytes(prepare_json_messages(messages,ResolvedQuestion))>budget:
-                raise PromptBudgetError("Conversation resolution exceeds prompt budget")
-            parsed,response=await self.llm.chat_json(messages,ResolvedQuestion,max_message_bytes=budget)
-            parsed=ResolvedQuestion.model_validate(
-                parsed.model_dump() if isinstance(parsed,ResolvedQuestion) else parsed,strict=True)
-            resolved=parsed.question
-            model=response.model
-            usage=response.usage.model_dump(mode="json") if response.usage else None
-            attempts=response.attempts
+        try:
+            if history and social_reply(question) is None:
+                messages=[ChatMessage(role="system",content=SYSTEM),
+                          ChatMessage(role="user",content=json.dumps({"history":history,"question":question},
+                                                                    ensure_ascii=False,separators=(",",":")))]
+                budget=self.settings.rag_prompt_budget_bytes
+                if message_bytes(prepare_json_messages(messages,ResolvedQuestion))>budget:
+                    raise PromptBudgetError("Conversation resolution exceeds prompt budget")
+                parsed,response=await self.llm.chat_json(messages,ResolvedQuestion,max_message_bytes=budget)
+                parsed=ResolvedQuestion.model_validate(
+                    parsed.model_dump() if isinstance(parsed,ResolvedQuestion) else parsed,strict=True)
+                resolved=parsed.question
+                model=response.model
+                usage=response.usage.model_dump(mode="json") if response.usage else None
+                attempts=response.attempts
+        except Exception:
+            emit("resolve", "failed", (perf_counter()-started)*1000)
+            raise
         resolution_ms=(perf_counter()-started)*1000
         emit("resolve", "completed", resolution_ms)
         result=await selected_agent.answer(resolved,**state["options"])

@@ -2,11 +2,15 @@
 from contextvars import ContextVar
 from functools import wraps
 from time import perf_counter
+from app.observability.metrics import current
 
 sink = ContextVar("agent_progress_sink", default=None)
 
 
 def emit(stage, state, elapsed_ms=None):
+    metrics = current.get()
+    if metrics is not None:
+        metrics.observe_node(stage, state, elapsed_ms)
     callback = sink.get()
     if callback is not None:
         callback(stage, state, elapsed_ms)

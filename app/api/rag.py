@@ -87,17 +87,23 @@ async def rag(body: SearchRequest, request: Request, engine: RAGDep):
     if n > k:
         return error_response(request, 422, "VALIDATION_ERROR", "rerank_top_k must not exceed retrieve_top_k")
 
+    metrics = getattr(request.app.state, "metrics", None)
     slots = request.app.state.rag_slots
     # Reject overload instead of forming an unbounded queue. No await between
     # locked() and acquire() on the same event loop when a slot is available.
     if slots.locked():
+        if metrics is not None:
+            metrics.rejected.labels("rag").inc()
         return error_response(request, 429, "RAG_BUSY", "RAG concurrency limit reached",
                               headers={"Retry-After": "1"})
     await slots.acquire()
     task = None
+    started = metrics.begin("rag") if metrics is not None else None
 
     def release_when_finished(done):
         slots.release()
+        if metrics is not None:
+            metrics.task_done("rag", started, done)
         # Retrieve an exception from a task that outlived the HTTP request.
         if not done.cancelled():
             done.exception()
@@ -129,3 +135,5 @@ async def rag(body: SearchRequest, request: Request, engine: RAGDep):
     finally:
         if task is None:
             slots.release()
+            if metrics is not None:
+                metrics.end("rag", started, "error")

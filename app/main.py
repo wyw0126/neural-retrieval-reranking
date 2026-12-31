@@ -17,6 +17,7 @@ from app.api.rag import router as rag_router
 from app.api.agent import router as agent_router
 from app.llm.client import LLMClient
 from app.rag.chain import RAGEngine
+from app.observability.metrics import Metrics, current
 
 logger = logging.getLogger(__name__)
 
@@ -52,8 +53,15 @@ def create_app(
         application.state.knowledge_tasks = set()
         application.state.knowledge_cache = None
         worker = worker_task = None
+        queue_stop = queue_task = None
+        application.state.metrics = None
         config = settings if settings is not None else load_settings()
         application.state.settings = config
+        if config.metrics_enabled:
+            if find_spec("prometheus_client") is None:
+                raise RuntimeError("Install requirements-monitoring.txt to enable metrics")
+            application.state.metrics = Metrics(config)
+        metrics = application.state.metrics
         if config.business_enabled and not business_available:
             raise RuntimeError("Install requirements-conversation.txt to enable the business API")
         logger.setLevel(config.log_level)
@@ -98,13 +106,28 @@ def create_app(
                     worker = IndexWorker(application.state.business_db, engine, config,
                                          application.state.knowledge_compute_slots,
                                          application.state.knowledge_cache)
-                    worker_task = asyncio.create_task(worker.run())
+                    token = current.set(metrics)
+                    try:
+                        worker_task = asyncio.create_task(worker.run())
+                    finally:
+                        current.reset(token)
+                    if metrics is not None:
+                        from app.observability.queue import sample_loop
+                        queue_stop = asyncio.Event()
+                        queue_task = asyncio.create_task(sample_loop(application.state.business_db, metrics, queue_stop))
+                if metrics is not None:
+                    metrics.ready.set(1)
                 logger.info("Retrieval engine ready in %.3f seconds", perf_counter() - started)
                 yield
             finally:
                 application.state.ready = False
+                if metrics is not None:
+                    metrics.ready.set(0)
                 if worker is not None:
                     worker.stop.set()
+                if queue_stop is not None:
+                    queue_stop.set()
+                    await queue_task
                 if worker_task is not None:
                     await worker_task
                 if application.state.rag_tasks:
@@ -146,6 +169,8 @@ def create_app(
     def models(engine: EngineDep):
         return ModelInfoResponse.model_validate(engine.model_info())
 
+    from app.observability.api import router as metrics_router
+    application.include_router(metrics_router)
     install_error_handling(application)
     application.include_router(router, responses={422: {"model": ErrorResponse}})
     application.include_router(rag_router)
