@@ -11,6 +11,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.orm import defer
 
 from app.conversation.api import Owner, Limit, factory
+from app.conversation.guard import GuardedBusinessRoute
 from app.conversation.models import User, KnowledgeBase, KnowledgeDocument, KnowledgeChunk, KnowledgeIndexJob
 from app.conversation.service import now, owned_knowledge
 from app.schemas import SearchRequest
@@ -18,7 +19,7 @@ from app.knowledge.chunking import MAX_UPLOAD_BYTES, chunk_text, parse_text
 from app.knowledge.schemas import (BaseInput, BasePatch, BaseResponse, BasePage, DocumentResponse,
                                     DocumentPage, ChunkResponse, ChunkPage, KnowledgeHit, KnowledgeSearchResponse, IndexJobResponse)
 
-router = APIRouter(prefix="/knowledge-bases", tags=["knowledge"])
+router = APIRouter(prefix="/knowledge-bases", tags=["knowledge"], route_class=GuardedBusinessRoute)
 MAX_BASES_PER_USER = 50
 MAX_DOCUMENTS_PER_BASE = 100
 Filename = Annotated[str, Query(min_length=1, max_length=200)]

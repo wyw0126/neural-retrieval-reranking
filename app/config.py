@@ -72,6 +72,18 @@ class Settings(BaseSettings):
     # Optional multi-user business API; independent from the old Agent API key.
     business_enabled: bool = False
     business_stream_enabled: bool = False
+    business_security_enabled: bool = False
+    business_auth_rate_per_minute: int = Field(default=10, ge=1, le=10000)
+    business_auth_burst: int = Field(default=5, ge=1, le=1000)
+    business_auth_global_rate_per_minute: int = Field(default=120, ge=1, le=100000)
+    business_auth_global_burst: int = Field(default=30, ge=1, le=10000)
+    business_user_rate_per_minute: int = Field(default=120, ge=1, le=100000)
+    business_user_burst: int = Field(default=30, ge=1, le=10000)
+    business_compute_rate_per_minute: int = Field(default=12, ge=1, le=10000)
+    business_compute_burst: int = Field(default=4, ge=1, le=1000)
+    business_rate_max_identities: int = Field(default=10000, ge=1, le=100000)
+    business_json_max_bytes: int = Field(default=65536, ge=1024, le=1048576)
+    business_json_timeout_seconds: float = Field(default=10, gt=0, le=60)
     business_database_url: SecretStr = SecretStr("")
     business_jwt_secret: SecretStr = SecretStr("")
     business_token_minutes: int = Field(default=30, ge=1, le=1440)
@@ -134,6 +146,8 @@ class Settings(BaseSettings):
             raise ValueError("rag_min_document_budget must not exceed rag_document_budget")
         if self.knowledge_async_indexing_enabled and not self.knowledge_enabled:
             raise ValueError("Async indexing requires Knowledge API")
+        if self.business_security_enabled and not self.business_enabled:
+            raise ValueError("Business security requires the business API")
         if self.knowledge_enabled and not self.business_enabled:
             raise ValueError("Knowledge API requires the business API")
         if self.business_enabled:
@@ -144,6 +158,8 @@ class Settings(BaseSettings):
             secret = self.business_jwt_secret.get_secret_value()
             if len(secret.encode("utf-8")) < 32 or secret == self.agent_api_key.get_secret_value():
                 raise ValueError("BUSINESS_JWT_SECRET must be separate and at least 32 bytes")
+            if self.business_security_enabled and secret == self.llm_api_key.get_secret_value():
+                raise ValueError("Business JWT and LLM credentials must be separate")
             if self.agent_iterative_enabled and not self.agent_grader_enabled:
                 raise ValueError("Business iterative retrieval requires grading")
         return self

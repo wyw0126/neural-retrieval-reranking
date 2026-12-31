@@ -68,6 +68,9 @@ M8.3c 已增加可选、独立鉴权的 Prometheus 指标与 Grafana/告警部�
 M8.3d 已增加可选 LLM 上游熔断、退避抖动、单次调用硬超时、故障 HTTP 分类及离线故障注入，
 见 [稳定性文档](llm_resilience.md)。Web UI 暂停，优先完成后端验收与实验，使用 API 文档演示。
 
+M8.3e 已增加可选业务认证/用户/重操作 Token Bucket 限流、有界身份表及 JSON 入口保护，
+见 [安全防护文档](business_security.md)。默认关闭；完整业务集成测试及服务器验收待完成。
+
 - Web UI 后续可选：复用现有登录、知识库、SSE 和幂等接口；不作为后端验收前提。
 - 请求 ID、节点分阶段耗时、队列及槽位、错误类型、LLM usage；避免记录密钥和私有文档明文；
   可加入 Prometheus 指标、OpenTelemetry tracing，先做本地可验证的告警与定位。

@@ -13,7 +13,8 @@ ERROR_CODES = frozenset("""BAD_REQUEST UNAUTHORIZED FORBIDDEN NOT_FOUND METHOD_N
 VALIDATION_ERROR TOO_MANY_REQUESTS SERVICE_UNAVAILABLE HTTP_ERROR INTERNAL_ERROR
 AGENT_BUSY AGENT_TIMEOUT AGENT_PROMPT_BUDGET AGENT_CITATION_INVALID AGENT_UNAVAILABLE
 LLM_UNAVAILABLE LLM_REQUEST_FAILED LLM_RESPONSE_INVALID LLM_CIRCUIT_OPEN
-RAG_BUSY RAG_TIMEOUT RAG_PROMPT_BUDGET RAG_CITATION_INVALID RAG_UNAVAILABLE""".split())
+RAG_BUSY RAG_TIMEOUT RAG_PROMPT_BUDGET RAG_CITATION_INVALID RAG_UNAVAILABLE
+BUSINESS_RATE_LIMITED BUSINESS_BODY_BUSY BODY_TOO_LARGE BODY_TIMEOUT UNSUPPORTED_ENCODING""".split())
 
 
 class Metrics:
@@ -41,6 +42,10 @@ class Metrics:
         self.work = histogram("work_duration_seconds", "Actual work lifetime (not HTTP wait)", ("pool","outcome"))
         self.rejected = counter("work_rejected_total", "Work refused before acquiring slot", ("pool",))
         self.queue = histogram("retrieval_queue_seconds", "Wait for native retrieval slot")
+        self.business_rate_rejected = counter("business_rate_limited_total",
+            "Business requests denied by admission policy", ("policy",))
+        self.business_security_enabled = gauge("business_security_enabled", "Business admission enabled")
+        self.business_security_enabled.set(int(settings.business_security_enabled))
         self.llm = histogram("llm_attempt_duration_seconds", "One provider HTTP attempt, including response parsing", ("outcome",))
         self.llm_retries = counter("llm_retries_total", "Additional provider HTTP attempts actually started")
         self.llm_circuit_rejected = counter("llm_circuit_rejected_total", "Provider attempts blocked by circuit breaker")

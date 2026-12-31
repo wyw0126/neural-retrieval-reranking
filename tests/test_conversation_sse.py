@@ -179,3 +179,33 @@ def test_postgres_stream_status_restart(monkeypatch):
         assert events(stream(c,a,sid))[-1][1]["turn"] == pair
         assert not engine2.calls
         assert c.delete(f"/sessions/{sid}",headers=a).status_code == 204
+
+
+def test_guarded_jwt_identity_shared_by_sync_and_stream(sqlite_app):
+    app, engine = sqlite_app(
+        business_stream_enabled=True, business_security_enabled=True,
+        business_auth_burst=10, business_auth_global_burst=20,
+        business_user_burst=10, business_compute_burst=1,
+        business_compute_rate_per_minute=1,
+        agent_router_enabled=False, agent_rewrite_enabled=False,
+        agent_grader_enabled=False, agent_iterative_enabled=False,
+        rag_semantic_validation=False,
+    )
+    with TestClient(app) as c:
+        register(c)
+        a = login(c)
+        register(c, "bob")
+        b = login(c, "bob")
+        sid = create(c, a)
+        other = create(c, b)
+        assert events(stream(c, a, sid))[-1][0] == "done"
+        # Re-login cannot reset the per-user bucket; both transports share it.
+        a2 = login(c)
+        limited = send(c, a2, sid, key="new")
+        assert limited.status_code == 429
+        assert limited.json()["code"] == "BUSINESS_RATE_LIMITED"
+        assert int(limited.headers["Retry-After"]) >= 1
+        assert status(c, a, sid, "new").status_code == 404
+        assert status(c, b, sid).status_code == 404
+        assert send(c, b, other).status_code == 200
+        assert len(engine.calls) == 2

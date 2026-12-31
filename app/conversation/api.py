@@ -18,11 +18,12 @@ from app.api.errors import error_response, http_handler
 from app.agent.progress import sink, emit
 from app.conversation.sse import ProgressBuffer, stream_events
 from app.conversation import security, service
+from app.conversation.guard import GuardedBusinessRoute, BusinessRateLimited, is_compute
 from app.conversation.models import Session, User
 from app.conversation.schemas import (Credentials, MessageInput, MessagePage, SessionInput,
     SessionPage, SessionPatch, SessionResponse, TokenResponse, TurnResponse, TurnStatusResponse, UserResponse)
 
-router = APIRouter(tags=["conversation"])
+router = APIRouter(tags=["conversation"], route_class=GuardedBusinessRoute)
 bearer = HTTPBearer(auto_error=False, scheme_name="ConversationJWT")
 log = logging.getLogger(__name__)
 
@@ -47,6 +48,11 @@ async def current_user(request: Request,
         user_id = security.token_user(credentials.credentials, request.app.state.settings)
     except (jwt.InvalidTokenError, ValueError, TypeError):
         raise unauthorized() from None
+    guard = getattr(request.app.state, "business_guard", None)
+    if guard is not None:
+        wait = guard.admit_user(user_id, expensive=is_compute(request))
+        if wait:
+            raise BusinessRateLimited(wait)
     async with db_factory() as db:
         if await db.get(User, user_id) is None:
             raise unauthorized()

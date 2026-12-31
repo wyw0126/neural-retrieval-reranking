@@ -43,6 +43,7 @@ def create_app(
     async def lifespan(application: FastAPI):
         application.state.ready = False
         application.state.business_db = None
+        application.state.business_guard = None
         application.state.engine = None
         application.state.rag_engine = None
         application.state.rag_slots = None
@@ -85,6 +86,9 @@ def create_app(
                     application.state.conversation = ConversationEngine(config, AgentEngine(config, engine, llm), llm, saver)
                     application.state.agent_slots = asyncio.Semaphore(config.agent_max_concurrent_requests)
                 if config.business_enabled:
+                    if config.business_security_enabled:
+                        from app.conversation.guard import BusinessGuard
+                        application.state.business_guard = BusinessGuard(config)
                     from app.conversation.database import open_database
                     application.state.business_db = await resources.enter_async_context(open_database(config))
                     application.state.business_auth_slots = asyncio.Semaphore(4)
@@ -138,6 +142,7 @@ def create_app(
                     await asyncio.gather(*tuple(application.state.knowledge_tasks), return_exceptions=True)
                 application.state.knowledge_cache = None
                 application.state.business_db = None
+                application.state.business_guard = None
                 application.state.conversation = None
                 application.state.agent_slots = None
                 application.state.rag_engine = None
