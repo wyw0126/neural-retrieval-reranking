@@ -129,23 +129,47 @@ def project_response(result,thread_id):
     return ChatResponse.model_validate({**data,"thread_id":thread_id})
 
 
-async def bounded(request,operation):
-    state=request.app.state
-    slots=state.agent_slots
+async def start_agent_task(request, operation):
+    """Acquire a slot and transfer its lifetime to the actual operation task."""
+    state = request.app.state
+    slots = state.agent_slots
     if slots.locked():
-        return error_response(request,429,"AGENT_BUSY","Agent concurrency limit reached",headers={"Retry-After":"1"})
+        return None
     await slots.acquire()
-    task=None
+    try:
+        task = asyncio.create_task(operation())
+    except BaseException:
+        slots.release()
+        raise
+
     def finished(done):
         slots.release()
         state.agent_tasks.discard(done)
         if not done.cancelled():
             done.exception()
+
+    state.agent_tasks.add(task)
+    task.add_done_callback(finished)
+    return task
+
+
+def agent_busy(request):
+    return error_response(request,429,"AGENT_BUSY","Agent concurrency limit reached",headers={"Retry-After":"1"})
+
+
+async def bounded(request, operation):
+    task = await start_agent_task(request, operation)
+    if task is None:
+        return agent_busy(request)
+    return await await_agent_task(request, task)
+
+
+async def await_agent_task(request, task, *, timeout=None):
+    """Shared HTTP error mapping; timing out or cancelling a waiter leaves work running."""
+    if timeout is None:
+        timeout = request.app.state.settings.agent_request_timeout
     try:
-        task=asyncio.create_task(operation())
-        state.agent_tasks.add(task)
-        task.add_done_callback(finished)
-        return await asyncio.wait_for(asyncio.shield(task),timeout=state.settings.agent_request_timeout)
+        return await asyncio.wait_for(asyncio.shield(task), timeout=max(0.0, timeout))
     except asyncio.TimeoutError:
         return error_response(request,504,"AGENT_TIMEOUT","Agent deadline exceeded; submitted turn may still complete")
     except PromptBudgetError:
@@ -160,9 +184,6 @@ async def bounded(request,operation):
         return error_response(request,status,"LLM_UNAVAILABLE" if status==503 else "LLM_REQUEST_FAILED","Generation service request failed")
     except LLMResponseError:
         return error_response(request,502,"LLM_RESPONSE_INVALID","Generation service returned invalid response")
-    finally:
-        if task is None:
-            slots.release()
 
 
 @router.get("/health")

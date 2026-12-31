@@ -75,3 +75,9 @@ class MessagePage(BaseModel):
 class TurnResponse(BaseModel):
     user: MessageResponse
     assistant: MessageResponse
+
+
+class TurnStatusResponse(BaseModel):
+    request_id: str
+    status: Literal["pending", "completed", "failed"]
+    turn: TurnResponse | None = None

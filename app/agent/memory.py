@@ -16,6 +16,7 @@ from app.llm.schemas import ChatMessage
 from app.llm.client import message_bytes, prepare_json_messages
 from app.rag.prompts import PromptBudgetError
 from app.agent.router import social_reply
+from app.agent.progress import emit
 
 THREAD = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
@@ -82,6 +83,7 @@ class ConversationEngine:
         selected_agent = scoped_agent if scoped_agent is not None else self.agent
         history=bounded_history(state.get("history",[]),self.settings.agent_memory_turns,
                                 self.settings.agent_memory_budget_bytes)
+        emit("resolve", "started")
         resolved=question
         model=None
         usage=None
@@ -101,6 +103,7 @@ class ConversationEngine:
             usage=response.usage.model_dump(mode="json") if response.usage else None
             attempts=response.attempts
         resolution_ms=(perf_counter()-started)*1000
+        emit("resolve", "completed", resolution_ms)
         result=await selected_agent.answer(resolved,**state["options"])
         answer=result["answer"]
         turn: Turn={"question":question,"resolved_question":resolved,

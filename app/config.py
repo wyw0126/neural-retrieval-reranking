@@ -64,6 +64,7 @@ class Settings(BaseSettings):
 
     # Optional multi-user business API; independent from the old Agent API key.
     business_enabled: bool = False
+    business_stream_enabled: bool = False
     business_database_url: SecretStr = SecretStr("")
     business_jwt_secret: SecretStr = SecretStr("")
     business_token_minutes: int = Field(default=30, ge=1, le=1440)

@@ -5,6 +5,7 @@ from time import perf_counter
 from langgraph.graph import StateGraph, START, END
 
 from app.agent.state import AgentState
+from app.agent.progress import instrument
 from app.agent.nodes.base import AgentNodes
 from app.config import Settings
 from app.rag.chain import SearchBackend, GenerationBackend
@@ -47,7 +48,7 @@ class AgentEngine:
         nodes=AgentNodes(settings,retrieval,llm,private_corpus=private_corpus)
         builder=StateGraph(AgentState)
         for name in ("route","direct","unsupported","rewrite","retrieve","context","grade","retry","generate","validate","refuse"):
-            builder.add_node(name,getattr(nodes,name))
+            builder.add_node(name,instrument(name,getattr(nodes,name)))
         builder.add_conditional_edges(START,entry_route,{"route":"route","retrieve":"retrieve","rewrite":"rewrite"})
         builder.add_conditional_edges("route",after_route,{"retrieve":"retrieve","rewrite":"rewrite","direct":"direct","unsupported":"unsupported"}
         )

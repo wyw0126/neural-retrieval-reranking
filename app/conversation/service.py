@@ -7,7 +7,7 @@ from fastapi import HTTPException
 from sqlalchemy import select, tuple_
 
 from app.conversation.models import KnowledgeBase, Message, Session
-from app.conversation.schemas import MessagePage, MessageResponse, SessionPage, SessionResponse, TurnResponse
+from app.conversation.schemas import MessagePage, MessageResponse, SessionPage, SessionResponse, TurnResponse, TurnStatusResponse
 
 
 def now():
@@ -68,6 +68,22 @@ async def list_messages(factory, user_id, session_id, limit, cursor):
 async def request_message(db, session_id, request_id, role="user"):
     return await db.scalar(select(Message).where(Message.session_id == session_id,
                                                  Message.request_id == request_id, Message.role == role))
+
+
+async def turn_status(factory, user_id, session_id, request_id):
+    async with factory() as db:
+        await owned(db, user_id, session_id)
+        user = await request_message(db, session_id, request_id)
+        if user is None:
+            raise HTTPException(404, "Message request not found")
+        pair = None
+        if user.status == "completed":
+            assistant = await request_message(db, session_id, request_id, "assistant")
+            if assistant is None:
+                raise RuntimeError("Missing completed assistant message")
+            pair = TurnResponse(user=MessageResponse.model_validate(user),
+                                assistant=MessageResponse.model_validate(assistant))
+        return TurnStatusResponse(request_id=request_id, status=user.status, turn=pair)
 
 
 async def unresolved(db, session_id, *, include_failed=True):
