@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Request
 from pydantic import Field, FiniteFloat
 
 from app.api.errors import error_response
-from app.llm.exceptions import LLMConfigurationError, LLMRequestError, LLMResponseError
+from app.llm.exceptions import LLMConfigurationError, LLMCircuitOpen, LLMRequestError, LLMResponseError
 from app.llm.schemas import TokenUsage
 from app.rag.chain import RAGEngine
 from app.rag.citations import RAGCitationError
@@ -126,6 +126,9 @@ async def rag(body: SearchRequest, request: Request, engine: RAGDep):
         return error_response(request, 502, "RAG_CITATION_INVALID", "Generated answer failed citation validation")
     except LLMConfigurationError:
         return error_response(request, 503, "RAG_UNAVAILABLE", "RAG model configuration unavailable")
+    except LLMCircuitOpen as exc:
+        return error_response(request,503,"LLM_CIRCUIT_OPEN","Generation service temporarily isolated",
+                              headers={"Retry-After":str(exc.retry_after)})
     except LLMRequestError as exc:
         if exc.status_code == 429 or exc.status_code == 503:
             return error_response(request, 503, "LLM_UNAVAILABLE", "Generation service temporarily unavailable")

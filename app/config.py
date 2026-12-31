@@ -47,6 +47,11 @@ class Settings(BaseSettings):
     llm_temperature: float = Field(default=0.1, ge=0, le=2)
     llm_max_tokens: int = Field(default=2048, ge=1, le=32768)
     llm_max_retries: int = Field(default=2, ge=0, le=5)
+    # Opt-in to preserve fixed-model evaluation behavior by default.
+    llm_resilience_enabled: bool = False
+    llm_circuit_failure_threshold: int = Field(default=3, ge=1, le=100)
+    llm_circuit_cooldown_seconds: float = Field(default=30, ge=0.1, le=600)
+    llm_retry_backoff_cap_seconds: float = Field(default=8, ge=0.1, le=60)
     llm_json_retries: int = Field(default=1, ge=0, le=3)
 
     agent_enabled: bool = False

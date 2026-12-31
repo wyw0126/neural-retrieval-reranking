@@ -10,6 +10,8 @@ from pydantic import BaseModel, ValidationError
 from app.config import Settings
 from app.observability.metrics import current as metrics_context
 from app.llm.exceptions import LLMConfigurationError, LLMRequestError, LLMResponseError, LLMStructuredOutputError
+from app.llm.resilience import CircuitBreaker, retry_delay
+from app.llm.exceptions import LLMCircuitOpen
 from app.llm.schemas import ChatMessage, ChatResult, TokenUsage
 
 RETRYABLE = {408, 429, 500, 502, 503, 504}
@@ -50,6 +52,8 @@ class LLMClient:
         if not key and url.hostname not in {"localhost", "127.0.0.1", "::1"}:
             raise LLMConfigurationError("LLM_API_KEY is required for remote API")
         self.settings = settings
+        self.breaker = CircuitBreaker(settings.llm_circuit_failure_threshold,
+                                      settings.llm_circuit_cooldown_seconds) if settings.llm_resilience_enabled else None
         self.http = httpx.AsyncClient(
             base_url=base + "/", timeout=settings.llm_timeout,
             headers={"Authorization": f"Bearer {key}"} if key else {},
@@ -80,30 +84,52 @@ class LLMClient:
         started = perf_counter()
         metrics = metrics_context.get()
         for attempt in range(1, self.settings.llm_max_retries + 2):
+            permit = None
+            if self.breaker is not None:
+                try:
+                    permit = self.breaker.admit()
+                except LLMCircuitOpen:
+                    if metrics is not None:
+                        metrics.llm_circuit_rejected.inc()
+                    raise
+                if metrics is not None:
+                    metrics.observe_circuit(self.breaker.state)
             if metrics is not None and attempt > 1:
                 metrics.llm_retries.inc()
             attempt_started = perf_counter()
             outcome = "error"
+            circuit_outcome = "neutral"
+            retry_after = None
+            last_error = LLMRequestError()
             try:
-                response = await self.http.post("chat/completions", json=payload)
+                operation = self.http.post("chat/completions", json=payload)
+                response = (await asyncio.wait_for(operation, self.settings.llm_timeout)
+                            if self.breaker is not None else await operation)
                 if response.is_success:
                     outcome = "invalid_response"
                     result = self._parse(response, attempt, started)
                     outcome = "success"
+                    circuit_outcome = "success"
                     if metrics is not None:
                         metrics.observe_usage(result.usage)
                     return result
                 outcome = "http_" + str(response.status_code // 100) + "xx"
+                last_error = LLMRequestError(response.status_code)
+                if response.status_code in RETRYABLE:
+                    circuit_outcome = "failure"
+                    retry_after = response.headers.get("Retry-After")
                 if response.status_code not in RETRYABLE or attempt > self.settings.llm_max_retries:
-                    raise LLMRequestError(response.status_code)
-            except httpx.TimeoutException:
+                    raise last_error
+            except (httpx.TimeoutException, asyncio.TimeoutError):
                 outcome = "timeout"
+                circuit_outcome = "failure"
                 if attempt > self.settings.llm_max_retries:
-                    raise LLMRequestError() from None
+                    raise last_error from None
             except httpx.NetworkError:
                 outcome = "network_error"
+                circuit_outcome = "failure"
                 if attempt > self.settings.llm_max_retries:
-                    raise LLMRequestError() from None
+                    raise last_error from None
             except httpx.HTTPError:
                 outcome = "transport_error"
                 raise LLMRequestError() from None
@@ -111,9 +137,22 @@ class LLMClient:
                 outcome = "cancelled"
                 raise
             finally:
+                if permit is not None:
+                    self.breaker.finish(permit, circuit_outcome)
+                    if metrics is not None:
+                        metrics.observe_circuit(self.breaker.state)
                 if metrics is not None:
                     metrics.llm.labels(outcome).observe(perf_counter()-attempt_started)
-            await asyncio.sleep(min(0.5 * 2 ** (attempt - 1), 8))
+            if self.breaker is not None:
+                # Do not sleep/retry just to hit an already-open circuit.
+                if self.breaker.state != "closed":
+                    raise last_error
+                delay = retry_delay(attempt, self.settings.llm_retry_backoff_cap_seconds, retry_after)
+                if delay is None:
+                    raise last_error
+            else:
+                delay = min(0.5 * 2 ** (attempt - 1), 8)
+            await asyncio.sleep(delay)
         raise LLMRequestError()
 
     def _parse(self, response, attempt, started):

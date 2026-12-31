@@ -12,7 +12,7 @@ JOB_STATES = ("queued", "running", "succeeded", "failed")
 ERROR_CODES = frozenset("""BAD_REQUEST UNAUTHORIZED FORBIDDEN NOT_FOUND METHOD_NOT_ALLOWED
 VALIDATION_ERROR TOO_MANY_REQUESTS SERVICE_UNAVAILABLE HTTP_ERROR INTERNAL_ERROR
 AGENT_BUSY AGENT_TIMEOUT AGENT_PROMPT_BUDGET AGENT_CITATION_INVALID AGENT_UNAVAILABLE
-LLM_UNAVAILABLE LLM_REQUEST_FAILED LLM_RESPONSE_INVALID
+LLM_UNAVAILABLE LLM_REQUEST_FAILED LLM_RESPONSE_INVALID LLM_CIRCUIT_OPEN
 RAG_BUSY RAG_TIMEOUT RAG_PROMPT_BUDGET RAG_CITATION_INVALID RAG_UNAVAILABLE""".split())
 
 
@@ -43,6 +43,11 @@ class Metrics:
         self.queue = histogram("retrieval_queue_seconds", "Wait for native retrieval slot")
         self.llm = histogram("llm_attempt_duration_seconds", "One provider HTTP attempt, including response parsing", ("outcome",))
         self.llm_retries = counter("llm_retries_total", "Additional provider HTTP attempts actually started")
+        self.llm_circuit_rejected = counter("llm_circuit_rejected_total", "Provider attempts blocked by circuit breaker")
+        self.llm_circuit_state = gauge("llm_circuit_state", "0=closed, 1=open, 2=half-open")
+        self.llm_circuit_enabled = gauge("llm_circuit_enabled", "Optional upstream circuit breaker enabled")
+        self.llm_circuit_enabled.set(int(settings.llm_resilience_enabled))
+        self.llm_circuit_state.set(0)
         self.llm_json_repairs = counter("llm_json_repairs_total", "Additional schema repair generations started")
         self.llm_tokens = counter("llm_tokens_total", "Provider-reported tokens on valid parsed responses", ("kind",))
         self.llm_usage_missing = counter("llm_usage_missing_total", "Valid parsed responses without usage")
@@ -81,6 +86,9 @@ class Metrics:
     def observe_node(self, node, state, elapsed_ms):
         if node in NODES and state in ("completed", "failed") and elapsed_ms is not None:
             self.nodes.labels(node, "success" if state == "completed" else "error").observe(elapsed_ms/1000)
+
+    def observe_circuit(self, state):
+        self.llm_circuit_state.set({"closed": 0, "open": 1, "half_open": 2}[state])
 
     def observe_usage(self, usage):
         if usage is None:

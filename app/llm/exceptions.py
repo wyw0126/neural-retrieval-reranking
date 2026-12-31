@@ -20,3 +20,10 @@ class LLMResponseError(LLMError):
 class LLMStructuredOutputError(LLMResponseError):
     """The model failed strict JSON/schema validation after bounded repair."""
     pass
+
+
+class LLMCircuitOpen(LLMRequestError):
+    """Temporary upstream isolation before an actual provider attempt."""
+    def __init__(self, retry_after: int):
+        self.retry_after = retry_after
+        super().__init__(503)

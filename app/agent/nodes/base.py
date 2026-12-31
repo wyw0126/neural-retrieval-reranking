@@ -175,7 +175,13 @@ class AgentNodes:
                 except RAGCitationError as repair_error:
                     if repair_error.code=="INVALID_EVIDENCE_MAPPING":
                         raise
-                except (LLMRequestError,LLMResponseError):
+                except LLMRequestError:
+                    # With resilience enabled, an outage is a retryable service
+                    # failure, not an answer about evidence sufficiency.
+                    if self.settings.llm_resilience_enabled:
+                        raise
+                    repair_status="upstream_failed"
+                except LLMResponseError:
                     repair_status="upstream_failed"
             if repair_status!="passed":
                 answer=RAGAnswer(answer="当前证据无法形成符合引用要求的回答。 / A valid cited answer could not be generated.",

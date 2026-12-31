@@ -10,7 +10,7 @@ from pydantic import Field, StringConstraints
 from app.schemas import SearchRequest, ResponseModel, ErrorResponse
 from app.api.rag import EvidenceResponse, CitationReportResponse, NonNegative, Duration
 from app.api.errors import error_response
-from app.llm.exceptions import LLMConfigurationError, LLMRequestError, LLMResponseError
+from app.llm.exceptions import LLMConfigurationError, LLMCircuitOpen, LLMRequestError, LLMResponseError
 from app.llm.schemas import TokenUsage
 from app.rag.prompts import PromptBudgetError
 from app.rag.citations import RAGCitationError
@@ -186,6 +186,9 @@ async def await_agent_task(request, task, *, timeout=None):
         return error_response(request,502,"AGENT_CITATION_INVALID","Generated answer failed citation validation")
     except LLMConfigurationError:
         return error_response(request,503,"AGENT_UNAVAILABLE","Model configuration unavailable")
+    except LLMCircuitOpen as exc:
+        return error_response(request,503,"LLM_CIRCUIT_OPEN","Generation service temporarily isolated",
+                              headers={"Retry-After":str(exc.retry_after)})
     except LLMRequestError as exc:
         status=503 if exc.status_code in (429,503) else 502
         return error_response(request,status,"LLM_UNAVAILABLE" if status==503 else "LLM_REQUEST_FAILED","Generation service request failed")
