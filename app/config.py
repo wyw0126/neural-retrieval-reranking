@@ -37,6 +37,14 @@ class Settings(BaseSettings):
     retrieve_top_k: int = Field(default=100, ge=1, le=200)
     rerank_top_k: int = Field(default=10, ge=1, le=200)
     max_concurrent_searches: int = Field(default=1, ge=1)
+    retrieval_cache_enabled: bool = False
+    retrieval_cache_redis_url: SecretStr = SecretStr("")
+    # Explicit deployment revision: change when any model/index/corpus changes.
+    retrieval_cache_revision: str = Field(default="", max_length=128, pattern=r"^[a-zA-Z0-9_.:-]*$")
+    retrieval_cache_ttl_seconds: int = Field(default=300, ge=1, le=86400)
+    retrieval_cache_timeout_seconds: float = Field(default=0.1, gt=0, le=2)
+    retrieval_cache_pool_size: int = Field(default=16, ge=1, le=128)
+    retrieval_cache_max_bytes: int = Field(default=262144, ge=1024, le=1048576)
     metrics_enabled: bool = False
     metrics_token: SecretStr = SecretStr("")
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
@@ -169,6 +177,25 @@ class Settings(BaseSettings):
                 valid = False
             if not valid:
                 raise ValueError("BUSINESS_RATE_REDIS_URL must be a Redis URL without query or fragment")
+        if self.retrieval_cache_enabled:
+            if not self.retrieval_cache_revision:
+                raise ValueError("RETRIEVAL_CACHE_REVISION is required for immutable artifact versioning")
+            try:
+                cache_url = urlsplit(self.retrieval_cache_redis_url.get_secret_value())
+                valid = (cache_url.scheme in ("redis", "rediss") and cache_url.hostname
+                         and not cache_url.query and not cache_url.fragment
+                         and (cache_url.port is None or 0 < cache_url.port <= 65535)
+                         and (not cache_url.path or cache_url.path == "/" or
+                              (cache_url.path.startswith("/") and cache_url.path[1:].isascii()
+                               and cache_url.path[1:].isdigit())))
+                if self.business_rate_backend == "redis":
+                    rate_url = urlsplit(self.business_rate_redis_url.get_secret_value())
+                    if (cache_url.hostname, cache_url.port or 6379) == (rate_url.hostname, rate_url.port or 6379):
+                        raise ValueError("separate Redis instances required")
+            except ValueError:
+                valid = False
+            if not valid:
+                raise ValueError("RETRIEVAL_CACHE_REDIS_URL must be valid and use a separate Redis instance from rate limiting")
         if self.knowledge_enabled and not self.business_enabled:
             raise ValueError("Knowledge API requires the business API")
         if self.business_enabled:

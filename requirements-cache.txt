@@ -1,0 +1,2 @@
+# Optional public retrieval cache; same Redis client as distributed admission.
+redis==5.2.1

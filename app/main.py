@@ -72,6 +72,9 @@ def create_app(
         engine = factory(config)
         async with AsyncExitStack() as resources:
             try:
+                if config.retrieval_cache_enabled:
+                    from app.retrieval.search_cache import open_search_cache
+                    engine.search_cache = resources.enter_context(open_search_cache(config, engine.model_info()))
                 if config.rag_enabled or config.agent_enabled:
                     llm = await resources.enter_async_context(make_llm(config))
                 if config.rag_enabled:

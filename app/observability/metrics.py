@@ -42,6 +42,10 @@ class Metrics:
         self.work = histogram("work_duration_seconds", "Actual work lifetime (not HTTP wait)", ("pool","outcome"))
         self.rejected = counter("work_rejected_total", "Work refused before acquiring slot", ("pool",))
         self.queue = histogram("retrieval_queue_seconds", "Wait for native retrieval slot")
+        self.retrieval_cache = counter("retrieval_cache_operations_total",
+            "Public retrieval cache operations by outcome", ("outcome",))
+        self.retrieval_cache_enabled = gauge("retrieval_cache_enabled", "Public Redis search cache configured")
+        self.retrieval_cache_enabled.set(int(settings.retrieval_cache_enabled))
         self.business_rate_rejected = counter("business_rate_limited_total",
             "Business requests denied by admission policy", ("policy",))
         self.business_rate_backend_errors = counter("business_rate_backend_errors_total",

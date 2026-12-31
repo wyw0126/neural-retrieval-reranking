@@ -1,5 +1,4 @@
 """Unified online retrieval engine; shared by CLI, API, RAG and Agent."""
-from dataclasses import dataclass, asdict
 from math import isfinite
 from numbers import Integral
 from threading import BoundedSemaphore
@@ -13,29 +12,7 @@ from app.retrieval.document_store import DocumentStore, Document
 from app.retrieval.reranker import Reranker
 
 
-@dataclass(frozen=True)
-class SearchHit:
-    passage_id: int
-    text: str
-    retrieval_score: float
-    rerank_score: float | None
-    retrieval_rank: int
-    rank: int
-
-
-@dataclass(frozen=True)
-class SearchResponse:
-    query: str
-    use_reranker: bool
-    requested_retrieve_top_k: int
-    requested_result_top_k: int
-    candidate_count: int
-    results: tuple[SearchHit, ...]
-    timings_ms: dict[str, float]
-    dense_candidate_ids: tuple[int, ...] | None = None
-
-    def to_dict(self) -> dict:
-        return asdict(self)
+from app.retrieval.results import SearchHit, SearchResponse
 
 
 class RetrievalEngine:
@@ -43,6 +20,7 @@ class RetrievalEngine:
 
     def __init__(self, settings: Settings):
         self.settings = settings
+        self.search_cache = None
         settings.validate_resources()
         self._slots = BoundedSemaphore(settings.max_concurrent_searches)
         self.store = DocumentStore(
@@ -113,6 +91,12 @@ class RetrievalEngine:
         n = self._validate_k(self.settings.rerank_top_k if rerank_top_k is None else rerank_top_k)
         if n > k:
             raise ValueError("rerank_top_k must not exceed retrieve_top_k")
+        if self.search_cache is not None:
+            return self.search_cache.search(query, k, n, use_reranker,
+                                            lambda: self._search_uncached(query, k, n, use_reranker))
+        return self._search_uncached(query, k, n, use_reranker)
+
+    def _search_uncached(self, query, k, n, use_reranker):
         started = perf_counter()
         with collect() as detail, retrieval_slot(self._slots):
             acquired = perf_counter()
