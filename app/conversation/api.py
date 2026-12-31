@@ -50,7 +50,7 @@ async def current_user(request: Request,
         raise unauthorized() from None
     guard = getattr(request.app.state, "business_guard", None)
     if guard is not None:
-        wait = guard.admit_user(user_id, expensive=is_compute(request))
+        wait = await guard.check_user(user_id, expensive=is_compute(request))
         if wait:
             raise BusinessRateLimited(wait)
     async with db_factory() as db:

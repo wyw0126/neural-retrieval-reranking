@@ -1,7 +1,6 @@
-"""Opt-in, bounded process-local admission for the business API.
+"""Opt-in business admission and bounded request-body handling.
 
-No Redis dependency, no identifiers in metrics. Legacy research APIs do not use
-this route class. All bucket operations happen synchronously on the ASGI loop.
+The local token bucket is the default. Legacy research APIs bypass this route.
 """
 import asyncio
 from collections import OrderedDict
@@ -94,6 +93,12 @@ class BusinessGuard:
             policies.append(("compute", self.expensive, user_id))
         return self._take(policies)
 
+    async def check_auth(self, source):
+        return self.admit_auth(source)
+
+    async def check_user(self, user_id, expensive=False):
+        return self.admit_user(user_id, expensive)
+
 
 def source_identity(request: Request):
     """Use the ASGI server's client address only, not caller-supplied headers."""
@@ -130,6 +135,16 @@ def rate_response(request, wait):
                                                                  "Cache-Control": "no-store"})
 
 
+class BusinessRateBackendUnavailable(Exception):
+    """Admission failed without a trustworthy decision."""
+
+
+def backend_unavailable_response(request):
+    return error_response(request, 503, "BUSINESS_RATE_BACKEND_UNAVAILABLE",
+                          "Request admission unavailable",
+                          headers={"Retry-After": "1", "Cache-Control": "no-store"})
+
+
 async def read_bounded(request, limit):
     data = bytearray()
     async for chunk in request.stream():
@@ -157,7 +172,10 @@ class GuardedBusinessRoute(APIRoute):
             if guard is None:
                 return await handler(request)
             if is_auth:
-                wait = guard.admit_auth(source_identity(request))
+                try:
+                    wait = await guard.check_auth(source_identity(request))
+                except BusinessRateBackendUnavailable:
+                    return backend_unavailable_response(request)
                 if wait:
                     return rate_response(request, wait)
             if reads_json:
@@ -202,6 +220,8 @@ class GuardedBusinessRoute(APIRoute):
                 response = await handler(request)
             except BusinessRateLimited as exc:
                 return rate_response(request, exc.wait)
+            except BusinessRateBackendUnavailable:
+                return backend_unavailable_response(request)
             response.headers["Cache-Control"] = "no-store"
             response.headers["X-Content-Type-Options"] = "nosniff"
             return response

@@ -87,8 +87,13 @@ def create_app(
                     application.state.agent_slots = asyncio.Semaphore(config.agent_max_concurrent_requests)
                 if config.business_enabled:
                     if config.business_security_enabled:
-                        from app.conversation.guard import BusinessGuard
-                        application.state.business_guard = BusinessGuard(config)
+                        if config.business_rate_backend == "redis":
+                            from app.conversation.redis_guard import open_redis_guard
+                            application.state.business_guard = await resources.enter_async_context(
+                                open_redis_guard(config))
+                        else:
+                            from app.conversation.guard import BusinessGuard
+                            application.state.business_guard = BusinessGuard(config)
                     from app.conversation.database import open_database
                     application.state.business_db = await resources.enter_async_context(open_database(config))
                     application.state.business_auth_slots = asyncio.Semaphore(4)

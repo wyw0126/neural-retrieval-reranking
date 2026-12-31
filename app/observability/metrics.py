@@ -14,7 +14,7 @@ VALIDATION_ERROR TOO_MANY_REQUESTS SERVICE_UNAVAILABLE HTTP_ERROR INTERNAL_ERROR
 AGENT_BUSY AGENT_TIMEOUT AGENT_PROMPT_BUDGET AGENT_CITATION_INVALID AGENT_UNAVAILABLE
 LLM_UNAVAILABLE LLM_REQUEST_FAILED LLM_RESPONSE_INVALID LLM_CIRCUIT_OPEN
 RAG_BUSY RAG_TIMEOUT RAG_PROMPT_BUDGET RAG_CITATION_INVALID RAG_UNAVAILABLE
-BUSINESS_RATE_LIMITED BUSINESS_BODY_BUSY BODY_TOO_LARGE BODY_TIMEOUT UNSUPPORTED_ENCODING""".split())
+BUSINESS_RATE_LIMITED BUSINESS_RATE_BACKEND_UNAVAILABLE BUSINESS_BODY_BUSY BODY_TOO_LARGE BODY_TIMEOUT UNSUPPORTED_ENCODING""".split())
 
 
 class Metrics:
@@ -44,6 +44,11 @@ class Metrics:
         self.queue = histogram("retrieval_queue_seconds", "Wait for native retrieval slot")
         self.business_rate_rejected = counter("business_rate_limited_total",
             "Business requests denied by admission policy", ("policy",))
+        self.business_rate_backend_errors = counter("business_rate_backend_errors_total",
+            "Business admission failures in the Redis backend")
+        self.business_rate_redis_enabled = gauge("business_rate_redis_enabled", "Distributed Redis rate limiting selected")
+        self.business_rate_redis_enabled.set(int(settings.business_security_enabled and
+                                                settings.business_rate_backend == "redis"))
         self.business_security_enabled = gauge("business_security_enabled", "Business admission enabled")
         self.business_security_enabled.set(int(settings.business_security_enabled))
         self.llm = histogram("llm_attempt_duration_seconds", "One provider HTTP attempt, including response parsing", ("outcome",))

@@ -1,6 +1,7 @@
 """Runtime configuration for the online retrieval service."""
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -73,6 +74,11 @@ class Settings(BaseSettings):
     business_enabled: bool = False
     business_stream_enabled: bool = False
     business_security_enabled: bool = False
+    business_rate_backend: Literal["memory", "redis"] = "memory"
+    business_rate_redis_url: SecretStr = SecretStr("")
+    business_rate_redis_prefix: str = Field(default="nrr:business:rate:v1", pattern=r"^[a-zA-Z0-9:_-]{1,100}$")
+    business_rate_redis_timeout_seconds: float = Field(default=1.0, gt=0, le=10)
+    business_rate_redis_pool_size: int = Field(default=16, ge=1, le=128)
     business_auth_rate_per_minute: int = Field(default=10, ge=1, le=10000)
     business_auth_burst: int = Field(default=5, ge=1, le=1000)
     business_auth_global_rate_per_minute: int = Field(default=120, ge=1, le=100000)
@@ -148,6 +154,21 @@ class Settings(BaseSettings):
             raise ValueError("Async indexing requires Knowledge API")
         if self.business_security_enabled and not self.business_enabled:
             raise ValueError("Business security requires the business API")
+        if self.business_rate_backend == "redis":
+            if not self.business_security_enabled:
+                raise ValueError("Redis rate limiting requires business security")
+            try:
+                parsed = urlsplit(self.business_rate_redis_url.get_secret_value())
+                valid = (parsed.scheme in ("redis", "rediss") and parsed.hostname
+                         and not parsed.query and not parsed.fragment
+                         and (parsed.port is None or 0 < parsed.port <= 65535)
+                         and (not parsed.path or parsed.path == "/" or
+                              (parsed.path.startswith("/") and parsed.path[1:].isascii()
+                               and parsed.path[1:].isdigit())))
+            except ValueError:
+                valid = False
+            if not valid:
+                raise ValueError("BUSINESS_RATE_REDIS_URL must be a Redis URL without query or fragment")
         if self.knowledge_enabled and not self.business_enabled:
             raise ValueError("Knowledge API requires the business API")
         if self.business_enabled:

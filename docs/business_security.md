@@ -2,7 +2,7 @@
 
 现有 JWT（HS256、issuer/audience/过期校验）、Argon2id、用户/知识库所有权检查、幂等键、
 Agent/索引并发槽位及 LLM 熔断继续保留。新增防护仅适用于业务会话、认证及私有知识库路由，
-默认关闭；旧 /agent、/rag、检索实验和 /metrics 不受影响。无新增数据库表或依赖。
+默认关闭；旧 /agent、/rag、检索实验和 /metrics 不受影响。无新增数据库表；默认内存模式无新增依赖。
 
 ## 配置（启用后生效）
 
@@ -48,7 +48,7 @@ Agent/索引并发槽位及 LLM 熔断继续保留。新增防护仅适用于业
 - 指标 nrr_business_rate_limited_total{policy="auth_global|auth_source|user|compute"}
   与 nrr_business_security_enabled，不包含用户 ID、IP 或请求内容。
 
-尚未覆盖：分布式配额、反向代理连接数/全局请求体防护、恶意 JWT 洪泛、DDoS、账户维度
+内存模式尚未覆盖：分布式配额、反向代理连接数/全局请求体防护、恶意 JWT 洪泛、DDoS、账户维度
 密码猜测、WAF、全量安全审计与提示注入治理。应用内的限流不能替代这些基础设施。
 读取槽位在 JSON 读取完成后释放，整体 HTTP 并发仍依赖服务端连接限制和既有计算槽位。
 
@@ -65,3 +65,51 @@ python -m pytest -q tests/test_business_guard.py tests/test_llm_resilience.py \
 离线 ASGI 测试使用模拟用户身份，验证桶时钟/并发、来源头伪造、JSON 超限、超时、旧路径兼容。
 新增 SQLite + JWT + SSE 业务集成用例使用现有测试依赖与模拟模型，无需购买 LLM 请求。
 真实 PostgreSQL 测试仍需显式配置可丢弃数据库；不以模拟测试宣称生产级可靠性。
+
+## M8.3f — Redis 分布式限流（可选）
+
+参考 [New API 的入口限流](https://github.com/QuantumNous/new-api) 中 Redis 计数与
+过期时间、IP 与用户分别配额的思路，以及 [limits](https://github.com/alisaifee/limits)
+提供的成熟异步固定窗口实现。直接复用其 Redis Lua 原子计数能力，不自行编写限流脚本。
+
+安装 `python -m pip install -r requirements-rate-limit.txt` 后设置：
+
+| 配置 | 默认 | 说明 |
+|---|---|---|
+| BUSINESS_RATE_BACKEND | memory | redis 启用共享固定窗口 |
+| BUSINESS_RATE_REDIS_URL | 空 | redis:// 或 rediss://，不允许 URL 查询参数 |
+| BUSINESS_RATE_REDIS_PREFIX | nrr:business:rate:v1 | 相同部署实例应使用相同前缀、DB 和限流配置 |
+| BUSINESS_RATE_REDIS_TIMEOUT_SECONDS | 1 | 整次准入检查及 Redis 连接/读写超时 |
+| BUSINESS_RATE_REDIS_POOL_SIZE | 16 | 每进程 Redis 连接池上限 |
+
+需要 BUSINESS_ENABLED=true 与 BUSINESS_SECURITY_ENABLED=true。
+四种 *_RATE_PER_MINUTE 为每个 60 秒窗口内的请求数；*_BURST 和 MAX_IDENTITIES
+仅供内存模式使用。窗口从首次命中开始计时。固定窗口边界可能允许短时间两倍额度，
+不能代替 Agent、检索、索引的进程内并发槽位。各限流策略独立按 key 原子计数；
+先检查来源/重操作，再检查认证全局/用户通用额度；若第二项拒绝，第一项额度不回滚。
+limits 的 hit() 在窗口内也计入被拒绝的尝试，但不会延长已有窗口。不同配置会产生不同
+限流 key；变更配额须统一部署配置。Redis 键自动过期，不需要应用自身清理身份桶。
+
+启动时检查 Redis 可达性（PING），失败则不进入就绪状态。运行中 Redis 错误、连接池
+耗尽或准入超时返回 HTTP 503 BUSINESS_RATE_BACKEND_UNAVAILABLE，Retry-After: 1；
+正常超额返回 429 + 窗口剩余时间。失败不回退到内存、不自动重试、不保证未扣额度。
+旧检索、研究接口仍保持原路径；PostgreSQL 用户/会话/Checkpoint 不迁移到 Redis。
+Redis 建议独立部署、限制网络访问、启用认证，使用 noeviction 防止错误清除活跃额度。
+Redis 重启若未恢复计数会重置配额；不宣称高可用、集群模式或分布式并发限制。
+
+新增 Prometheus 指标：nrr_business_rate_redis_enabled、
+nrr_business_rate_backend_errors_total。沿用 nrr_business_rate_limited_total。
+无用户 ID、IP、Redis URL 等标签。
+
+### 验收
+
+```bash
+python -m unittest discover -s tests -p 'test_redis_guard.py' -v
+# 显式指向可用测试 Redis（不要使用共享生产认证凭证）
+# export TEST_RATE_LIMIT_REDIS_URL='redis://127.0.0.1:16379/0'
+python -m unittest discover -s tests -p 'test_redis_guard.py' -v
+```
+
+真实测试使用随机前缀与独立连接池，检查 20 并发共享 4 个重操作额度、用户隔离、
+关闭连接池后重新连接仍保留额度以及过期恢复。没有 FLUSHDB 或清除其他键的操作。
+未配置 TEST_RATE_LIMIT_REDIS_URL 时真实测试跳过；故障、HTTP 接口与取消测试使用模拟后端。

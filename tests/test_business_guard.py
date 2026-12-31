@@ -42,7 +42,7 @@ def make_app(**overrides):
     # this identity from authenticated JWT + DB, never from a supplied user header.
     async def fake_owner(request: Request):
         user = request.headers["X-Test-Owner"]
-        wait = request.app.state.business_guard.admit_user(user, is_compute(request))
+        wait = await request.app.state.business_guard.check_user(user, is_compute(request))
         if wait:
             raise BusinessRateLimited(wait)
         return user
